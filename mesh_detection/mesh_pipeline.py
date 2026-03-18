@@ -42,6 +42,8 @@ class MeshPipeline:
         auto_detect: bool = False,
         fabric_detector: Optional['FabricDetector'] = None,
         tracking_config: Optional[dict] = None,
+        # Camera extrinsics
+        T_world_to_camera: Optional[np.ndarray] = None,
     ):
         """Initialize the mesh processing pipeline.
         
@@ -61,10 +63,22 @@ class MeshPipeline:
             auto_detect: If True, use fabric detector for SAM2 initialization
             fabric_detector: FabricDetector instance (required if auto_detect=True)
             tracking_config: Tracking configuration dict (for auto-detection mode)
+            T_world_to_camera: (4, 4) transformation matrix from world to camera frame
         """
         self.device = device
         self.target_num_points = target_num_points
         self.resample_method = resample_method
+        
+        # Camera extrinsics
+        self.T_world_to_camera = T_world_to_camera
+        if T_world_to_camera is not None:
+            # Compute inverse: camera to world
+            self.T_camera_to_world = np.linalg.inv(T_world_to_camera)
+            print(f"Camera extrinsics configured:")
+            print(f"  World frame processing: ENABLED")
+        else:
+            self.T_camera_to_world = None
+            print(f"  World frame processing: DISABLED (using camera frame)")
         
         # Auto-detection mode
         self.auto_detect = auto_detect
@@ -159,8 +173,18 @@ class MeshPipeline:
         self.meshgat_model.eval()
         print("MeshGAT initialized")
         
+        # Store mesh template info (for edge drawing)
+        self.mesh_edge_idx = self.meshgat_model.template_edge_idx  # (E, 2) edge indices
+        print(f"  Template mesh: {len(self.meshgat_model.template_mesh_pos)} vertices, {len(self.mesh_edge_idx)} edges")
+        
         # Cache for last mask (for visualization)
         self._last_mask: Optional[np.ndarray] = None
+        
+        # Cache for pointcloud centroid (for mesh recovery to camera frame)
+        self._last_centroid: Optional[np.ndarray] = None
+        
+        # Cache for world-frame pointcloud (for PLY export)
+        self._last_pcl_world: Optional[np.ndarray] = None
     
     def process_frame(self, rgb: np.ndarray, depth: np.ndarray) -> Dict[str, np.ndarray]:
         """Process a single RGB-D frame through the full pipeline.
@@ -172,8 +196,12 @@ class MeshPipeline:
         Returns:
             Dictionary with keys:
             - 'mask': (H, W) bool segmentation mask
-            - 'pointcloud': (N, 3) float32 centered pointcloud
-            - 'mesh_vertices': (M, 3) float32 predicted mesh vertices
+            - 'pointcloud': (N, 3) float32 centered pointcloud (in world frame if extrinsics available)
+            - 'pointcloud_world': (N, 3) float32 uncentered pointcloud in world frame (for PLY saving)
+            - 'mesh_vertices': (M, 3) float32 predicted mesh vertices (centered, world frame)
+            - 'mesh_vertices_camera': (M, 3) float32 mesh vertices in camera frame (for 2D overlay)
+            - 'mesh_edges': (E, 2) int32 edge indices for drawing
+            - 'centroid': (3,) float32 pointcloud centroid for debugging
             - 'tracking_info': dict with tracking state (if auto_detect=True)
         """
         # Step 1: SAM2 Segmentation (with optional auto-detection/re-init)
@@ -184,15 +212,37 @@ class MeshPipeline:
             tracking_info = {}
         
         # Step 2: Generate PointCloud from masked depth
+        # If extrinsics available, pointcloud is in world frame (then centered)
         pointcloud = self._depth_to_pointcloud(depth, mask)
         
-        # Step 3: MeshGAT Inference
+        # Step 3: MeshGAT Inference (on centered pointcloud)
         mesh_vertices = self._predict_mesh(pointcloud)
+        
+        # Step 4: Recover mesh to original frame and transform to camera for overlay
+        if len(mesh_vertices) > 0 and self._last_centroid is not None:
+            # Uncentralize: add centroid back (still in world frame if extrinsics used)
+            mesh_vertices_world = mesh_vertices + self._last_centroid
+            
+            # Transform mesh from world frame to camera frame for 2D projection
+            if self.T_world_to_camera is not None:
+                # p_camera = T_world_to_camera @ p_world
+                ones = np.ones((len(mesh_vertices_world), 1), dtype=np.float32)
+                mesh_homo = np.hstack([mesh_vertices_world, ones])  # (M, 4)
+                mesh_vertices_camera = (self.T_world_to_camera @ mesh_homo.T).T[:, :3]
+            else:
+                # No extrinsics, mesh is already in camera frame
+                mesh_vertices_camera = mesh_vertices_world
+        else:
+            mesh_vertices_camera = mesh_vertices.copy()
         
         result = {
             'mask': mask,
             'pointcloud': pointcloud,
+            'pointcloud_world': self._last_pcl_world if self._last_pcl_world is not None else None,
             'mesh_vertices': mesh_vertices,
+            'mesh_vertices_camera': mesh_vertices_camera,
+            'mesh_edges': self.mesh_edge_idx,
+            'centroid': self._last_centroid if self._last_centroid is not None else np.zeros(3, dtype=np.float32),
         }
         
         if self.auto_detect:
@@ -418,6 +468,8 @@ class MeshPipeline:
         mask = mask.astype(bool)
         
         H, W = depth.shape
+
+        print(H, W)
         
         # Convert depth to meters
         depth_m = depth.astype(np.float32) * self.depth_scale
@@ -441,23 +493,46 @@ class MeshPipeline:
         z_valid = z[valid_mask]
         
         if len(z_valid) == 0:
+            self._last_centroid = None
+            self._last_pcl_world = None
             return np.zeros((0, 3), dtype=np.float32)
         
         # Project to 3D camera coordinates
         x = (u_valid - self.cx) * z_valid / self.fx
         y = (v_valid - self.cy) * z_valid / self.fy
         
-        # Stack to (N, 3)
-        points = np.stack([x, y, z_valid], axis=1)
+        # Stack to (N, 3) - points in camera frame
+        points_camera = np.stack([x, y, z_valid], axis=1)
         
-        # Center pointcloud (mean = 0)
+        # Transform to world frame if extrinsics are available
+        if self.T_camera_to_world is not None:
+            # Apply transformation: p_world = T_camera_to_world @ p_camera
+            # Add homogeneous coordinate
+            ones = np.ones((len(points_camera), 1), dtype=np.float32)
+            points_homo = np.hstack([points_camera, ones])  # (N, 4)
+            
+            # Transform
+            points_world = (self.T_camera_to_world @ points_homo.T).T[:, :3]  # (N, 3)
+            points = points_world
+            
+            # Save world-frame pointcloud for PLY export
+            self._last_pcl_world = points.copy()
+        else:
+            points = points_camera
+            self._last_pcl_world = None
+
+        # print the min max of x y z axis of points
+        print(f"Pointcloud min: {points.min(axis=0)}, max: {points.max(axis=0)}")
+
+        # Center pointcloud (mean = 0) and save centroid for mesh recovery
         centroid = points.mean(axis=0)
+        self._last_centroid = centroid.astype(np.float32)  # Save for inverse transform
         points_centered = points - centroid
         
         # Resample to target number of points
         points_resampled = self._resample_pointcloud(points_centered, self.target_num_points)
         
-        return points_resampled.astype(np.float32)
+        return points_resampled.astype(np.float32) / 0.3
     
     def _resample_pointcloud(self, points: np.ndarray, target_n: int) -> np.ndarray:
         """Resample pointcloud to fixed number of points.
@@ -567,6 +642,38 @@ class MeshPipeline:
         mesh_vertices = vertices.cpu().numpy().astype(np.float32)
         
         return mesh_vertices
+    
+    def project_mesh_to_image(
+        self,
+        mesh_vertices: np.ndarray,
+        image_shape: Optional[Tuple[int, int]] = None,
+    ) -> np.ndarray:
+        """Project 3D mesh vertices to 2D image coordinates.
+        
+        Args:
+            mesh_vertices: (M, 3) vertices in camera frame [X, Y, Z]
+            image_shape: (H, W) to clip out-of-bounds points (optional)
+            
+        Returns:
+            uv: (M, 2) pixel coordinates [u, v]
+        """
+        if len(mesh_vertices) == 0:
+            return np.zeros((0, 2), dtype=np.float32)
+        
+        X = mesh_vertices[:, 0]
+        Y = mesh_vertices[:, 1]
+        Z = mesh_vertices[:, 2]
+        
+        # Avoid division by zero
+        Z_safe = np.where(Z > 0, Z, 1e-6)
+        
+        # Perspective projection
+        u = (X / Z_safe) * self.fx + self.cx
+        v = (Y / Z_safe) * self.fy + self.cy
+        
+        uv = np.stack([u, v], axis=1).astype(np.float32)
+        
+        return uv
     
     def reset_sam2_state(self) -> None:
         """Reset SAM2 tracking state (useful if tracking drifts)."""

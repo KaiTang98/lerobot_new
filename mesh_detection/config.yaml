@@ -10,10 +10,19 @@ camera:
   depth_height: 768
   fps: 30
   use_depth: true
+  
+  # Camera extrinsics: 4x4 transformation matrix from world to camera frame
+  # T_world_to_camera: transforms points from world frame to camera frame
+  # To transform camera -> world: use inverse of this matrix
+  T_world_to_camera:
+    - [0.02688515334844111, -0.9984912332181205, 0.04788644989782459, -0.1470454761572457]
+    - [-0.9973894558184899, -0.03000595190863642, -0.06568693706664799, -0.03248337929679586]
+    - [0.06702500000000000, -0.04599500000000000, -0.9966909999999999, 0.9172142800000000]
+    - [0.0, 0.0, 0.0, 1.0]
 
 processing:
   device: "cuda"
-  resample_method: "random"  # "random" or "fps"
+  resample_method: "fps"  # "random" or "fps"
   # Resize frames before processing (for performance)
   # Set to null to use camera resolution (recommended when camera is already at desired size)
   processing_width: 640  # Set to null to skip resize (same as camera res)
@@ -75,7 +84,7 @@ tracking:
 meshgat:
   checkpoint: "/home/ktang/ws/data/mesh_gat/collar_pcl/checkpoint/finalbestmodel_1999_0.00645.pt"
   config: "/home/ktang/ws/data/mesh_gat/collar_pcl/checkpoint/config.yaml"
-  template: null  # Optional template path
+  template: "/home/ktang/ws/data/mesh_gat/collar_pcl/checkpoint/template_collar_pcl.pickle"
   target_num_points: 1024
 
 visualization:
@@ -85,11 +94,21 @@ visualization:
   show_original_depth: false  # Show separate window with original depth
   show_filtered_depth: true  # Show depth after applying depth_min/max filtering
   apply_static_mask_to_visualization: true  # Filter visualization mask by static mask (removes fixed objects)
-  mesh_color: [0.8, 0.2, 0.2]  # RGB (0-1)
-  pointcloud_color: [0.2, 0.8, 0.2]  # RGB (0-1)
+  mesh_color: [0.8, 0.2, 0.2]  # RGB (0-1) for 3D visualization
+  pointcloud_color: [0.2, 0.8, 0.2]  # RGB (0-1) for 3D visualization
+  
+  # 2D mesh overlay settings (draw predicted mesh on RGB image)
+  draw_mesh_on_rgb: true  # Enable mesh overlay on 2D visualization
+  mesh_vertex_color: [255, 0, 0]  # RGB (0-255) vertex color - Red
+  mesh_edge_color: [255, 100, 100]  # RGB (0-255) edge color - Light red
+  mesh_vertex_radius: 2  # Pixel radius for vertex circles
+  mesh_edge_thickness: 1  # Pixel thickness for edge lines
+  draw_mesh_vertices: true  # Draw vertex points
+  draw_mesh_edges: true  # Draw mesh edges
 
 output:
   save_dir: "output"
   auto_save: false  # Auto-save every frame
   record_visualization: false  # Record visualization RGB with mask overlay to video file
   video_fps: 30  # FPS for recorded video
+  save_last_pcl: true  # Save the last segmented pointcloud as .ply on exit

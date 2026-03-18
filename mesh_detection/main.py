@@ -94,6 +94,16 @@ def main():
     camera_depth_height = camera_cfg.get('depth_height', camera_cfg.get('height', 480))
     camera_fps = camera_cfg.get('fps', 30)
     
+    # Camera extrinsics: world to camera transformation
+    T_world_to_camera = camera_cfg.get('T_world_to_camera', None)
+    if T_world_to_camera is not None:
+        T_world_to_camera = np.array(T_world_to_camera, dtype=np.float32)
+        print(f"Loaded camera extrinsics (world→camera):")
+        print(f"  Translation: {T_world_to_camera[:3, 3]}")
+    else:
+        T_world_to_camera = None
+        print("No camera extrinsics provided, using camera frame only")
+    
     sam2_cfg = config.get('sam2', {})
     sam2_checkpoint = sam2_cfg.get('checkpoint', 'external/sam2/checkpoints/sam2.1_hiera_tiny.pt')
     sam2_model_cfg = sam2_cfg.get('model_config', 'configs/sam2.1/sam2.1_hiera_t.yaml')
@@ -128,9 +138,19 @@ def main():
     mesh_color = tuple(viz_cfg.get('mesh_color', [0.8, 0.2, 0.2]))
     pcl_color = tuple(viz_cfg.get('pointcloud_color', [0.2, 0.8, 0.2]))
     
+    # Mesh overlay settings
+    draw_mesh_on_rgb = viz_cfg.get('draw_mesh_on_rgb', True)
+    mesh_vertex_color = tuple(viz_cfg.get('mesh_vertex_color', [255, 0, 0]))  # Red
+    mesh_edge_color = tuple(viz_cfg.get('mesh_edge_color', [255, 100, 100]))  # Light red
+    mesh_vertex_radius = viz_cfg.get('mesh_vertex_radius', 2)
+    mesh_edge_thickness = viz_cfg.get('mesh_edge_thickness', 1)
+    draw_mesh_vertices = viz_cfg.get('draw_mesh_vertices', True)
+    draw_mesh_edges = viz_cfg.get('draw_mesh_edges', True)
+    
     save_dir = output_cfg.get('save_dir', 'output')
     record_visualization = output_cfg.get('record_visualization', False)
     video_fps = output_cfg.get('video_fps', 30)
+    save_last_pcl = output_cfg.get('save_last_pcl', False)
     
     # Make save_dir relative to this script's directory (mesh_detection/)
     script_dir = Path(__file__).parent
@@ -209,12 +229,33 @@ def main():
         else:
             print(f"  Auto-detect mode: DISABLED (using fixed point {sam2_initial_point})")
         
+        # Scale intrinsics if processing at different resolution
+        # NOTE: Intrinsics are from COLOR stream (1920x1080), and depth is aligned to color
+        # So the "original" resolution for intrinsics is color resolution, not depth resolution
+        if processing_width and processing_height:
+            # Calculate scale factors from color resolution (which is what intrinsics are for)
+            scale_x = processing_width / camera_color_width
+            scale_y = processing_height / camera_color_height
+            
+            # Scale intrinsics: fx, fy, cx, cy all need to be scaled
+            intrinsics_scaled = intrinsics.copy()
+            intrinsics_scaled[0, 0] *= scale_x  # fx
+            intrinsics_scaled[1, 1] *= scale_y  # fy
+            intrinsics_scaled[0, 2] *= scale_x  # cx
+            intrinsics_scaled[1, 2] *= scale_y  # cy
+            
+            print(f"  Intrinsics scaled for processing resolution ({camera_color_width}x{camera_color_height} → {processing_width}x{processing_height}):")
+            print(f"    Original: fx={intrinsics[0,0]:.1f}, fy={intrinsics[1,1]:.1f}, cx={intrinsics[0,2]:.1f}, cy={intrinsics[1,2]:.1f}")
+            print(f"    Scaled:   fx={intrinsics_scaled[0,0]:.1f}, fy={intrinsics_scaled[1,1]:.1f}, cx={intrinsics_scaled[0,2]:.1f}, cy={intrinsics_scaled[1,2]:.1f}")
+        else:
+            intrinsics_scaled = intrinsics
+        
         pipeline = MeshPipeline(
             sam2_checkpoint=sam2_checkpoint,
             sam2_model_cfg=sam2_model_cfg,
             meshgat_checkpoint=meshgat_checkpoint,
             meshgat_config=meshgat_config,
-            camera_intrinsics=intrinsics,
+            camera_intrinsics=intrinsics_scaled,
             depth_scale=depth_scale,
             initial_point=sam2_initial_point,
             initial_box=sam2_initial_box,
@@ -225,6 +266,7 @@ def main():
             auto_detect=sam2_auto_detect,
             fabric_detector=fabric_detector,
             tracking_config=tracking_cfg,
+            T_world_to_camera=T_world_to_camera,
         )
     except Exception as e:
         print(f"Failed to initialize pipeline: {e}")
@@ -278,6 +320,7 @@ def main():
     # Main processing loop
     frame_count = 0
     save_count = 0
+    last_result = None  # Store last result for saving on exit
     
     try:
         while not visualizer.should_close():
@@ -315,6 +358,7 @@ def main():
             t_pipeline_start = time.perf_counter()
             try:
                 result = pipeline.process_frame(rgb_proc, depth_proc)
+                last_result = result  # Store for saving on exit
             except Exception as e:
                 print(f"Processing error: {e}")
                 continue
@@ -406,6 +450,39 @@ def main():
                 else:
                     status += " | Track: WAITING..."
             
+            # Project mesh to 2D and draw on RGB if enabled
+            if draw_mesh_on_rgb and len(result['mesh_vertices_camera']) > 0:
+                # Project mesh vertices from camera frame to image coordinates
+                # Use processing resolution intrinsics for projection
+                mesh_uv = pipeline.project_mesh_to_image(result['mesh_vertices_camera'])
+                
+                # Scale UV coordinates if processing at different resolution
+                if processing_width and processing_height:
+                    # Scale from processing resolution to original resolution
+                    scale_x = rgb.shape[1] / processing_width
+                    scale_y = rgb.shape[0] / processing_height
+                    mesh_uv[:, 0] *= scale_x
+                    mesh_uv[:, 1] *= scale_y
+                
+                # Further scale if display is downscaled
+                if rgb.shape[1] > DISPLAY_MAX_SIZE or rgb.shape[0] > DISPLAY_MAX_SIZE:
+                    display_scale = min(DISPLAY_MAX_SIZE / rgb.shape[1], DISPLAY_MAX_SIZE / rgb.shape[0])
+                    mesh_uv[:, 0] *= display_scale
+                    mesh_uv[:, 1] *= display_scale
+                
+                # Draw mesh on display image
+                rgb_display = visualizer.draw_mesh_on_image(
+                    rgb_display,
+                    mesh_uv,
+                    mesh_edges=result['mesh_edges'],
+                    vertex_color=mesh_vertex_color,
+                    edge_color=mesh_edge_color,
+                    vertex_radius=mesh_vertex_radius,
+                    edge_thickness=mesh_edge_thickness,
+                    draw_vertices=draw_mesh_vertices,
+                    draw_edges=draw_mesh_edges,
+                )
+            
             # Update visualizations (respecting enable flags)
             if enable_2d:
                 visualizer.update_2d(rgb_display, mask_display, fps, status)
@@ -487,11 +564,68 @@ def main():
             print(f"📹 Video saved: {video_path}")
             print(f"   Frames recorded: {frame_count}")
         
+        # Save last pointcloud as PLY if enabled
+        if save_last_pcl and last_result is not None:
+            from datetime import datetime
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            ply_path = save_dir / f"pointcloud_{timestamp}.ply"
+            
+            # Use world-frame pointcloud if available, otherwise use centered + centroid
+            if last_result.get('pointcloud_world') is not None:
+                # World-frame pointcloud (already uncentered)
+                save_pointcloud_ply(ply_path, last_result['pointcloud_world'])
+                print(f"💾 Pointcloud saved (world frame): {ply_path}")
+            else:
+                # Camera-frame: recover from centered pointcloud
+                save_pointcloud_ply(
+                    ply_path,
+                    last_result['pointcloud'],
+                    last_result.get('centroid', None),
+                )
+                print(f"💾 Pointcloud saved (camera frame): {ply_path}")
+            print(f"   Points: {len(last_result['pointcloud'])}")
+        
         visualizer.close()
         camera.stop()
         print("Shutdown complete")
     
     return 0
+
+
+def save_pointcloud_ply(
+    filepath: Path,
+    pointcloud: np.ndarray,
+    centroid: np.ndarray = None,
+) -> None:
+    """Save pointcloud as PLY file.
+    
+    Args:
+        filepath: Output path (.ply)
+        pointcloud: (N, 3) float32 pointcloud
+        centroid: (3,) optional centroid to add back (for centered pointclouds)
+    """
+    # Add centroid back if provided (for centered pointclouds)
+    if centroid is not None:
+        points = pointcloud + centroid
+    else:
+        points = pointcloud
+    
+    n_points = len(points)
+    
+    # Write PLY file
+    with open(filepath, 'w') as f:
+        # Header
+        f.write("ply\n")
+        f.write("format ascii 1.0\n")
+        f.write(f"element vertex {n_points}\n")
+        f.write("property float x\n")
+        f.write("property float y\n")
+        f.write("property float z\n")
+        f.write("end_header\n")
+        
+        # Data
+        for point in points:
+            f.write(f"{point[0]:.6f} {point[1]:.6f} {point[2]:.6f}\n")
 
 
 def save_frame(save_dir: str, frame_id: int, result: dict) -> None:

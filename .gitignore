@@ -177,3 +177,6 @@ outputs/
 *.urdf
 *.xml
 *.part
+
+# mesh_detection
+mesh_detection/output/

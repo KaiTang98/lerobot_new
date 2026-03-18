@@ -1,8 +1,8 @@
 # Current Mesh Detection Pipeline
 
-**Date:** January 26, 2026  
-**Status:** ✅ Runs but mesh predictions are incorrect  
-**Next Step:** Add pointcloud preprocessing (centering, normalization, etc.) before MeshGAT
+**Date:** January 27, 2026  
+**Status:** ✅ Running with world frame transformation and mesh overlay  
+**Latest Update:** Added world frame transformation for proper MeshGAT input
 
 ---
 
@@ -15,15 +15,32 @@ Camera Frame (RGB-D)
     ↓
 [2] SAM2 Segmentation (Fabric Mask)
     ↓
-[3] Depth to Pointcloud Projection
+[3] Depth to Pointcloud Projection (Camera Frame)
     ↓
-[4] Pointcloud Centering
+[4] Transform to World Frame (using T_camera_to_world)
     ↓
-[5] Pointcloud Resampling (1024 points)
+[5] Pointcloud Centering (save centroid in world frame)
     ↓
-[6] MeshGAT Inference
+[6] Pointcloud Resampling (1024 points)
     ↓
-Mesh Vertices (Output)
+[7] MeshGAT Inference (world frame, centered)
+    ↓
+[8] Mesh Uncentralization (add world centroid back)
+    ↓
+[9] Transform to Camera Frame (using T_world_to_camera)
+    ↓
+[10] 3D to 2D Projection
+    ↓
+[11] Draw Mesh on RGB
+    ↓
+Visualization Output
+```
+
+### Coordinate Frame Flow:
+```
+PCL (camera) → PCL (world) → center → MeshGAT → uncenter → Mesh (world) → Mesh (camera) → 2D projection
+                    ↓
+              Save as PLY (world frame)
 ```
 
 ---

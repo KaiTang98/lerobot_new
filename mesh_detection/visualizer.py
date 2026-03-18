@@ -80,6 +80,68 @@ class MeshVisualizer:
         self._should_close = False
         self._paused = False
     
+    def draw_mesh_on_image(
+        self,
+        image: np.ndarray,
+        mesh_uv: np.ndarray,
+        mesh_edges: Optional[np.ndarray] = None,
+        vertex_color: tuple = (255, 0, 0),
+        edge_color: tuple = (255, 100, 100),
+        vertex_radius: int = 2,
+        edge_thickness: int = 1,
+        draw_vertices: bool = True,
+        draw_edges: bool = True,
+    ) -> np.ndarray:
+        """Draw projected mesh on RGB image.
+        
+        Args:
+            image: (H, W, 3) RGB image to draw on
+            mesh_uv: (M, 2) vertex positions in pixel coordinates [u, v]
+            mesh_edges: (E, 2) edge indices (optional, for edge drawing)
+            vertex_color: RGB color for vertices
+            edge_color: RGB color for edges
+            vertex_radius: Radius of vertex circles
+            edge_thickness: Thickness of edge lines
+            draw_vertices: Whether to draw vertices
+            draw_edges: Whether to draw edges
+            
+        Returns:
+            image: (H, W, 3) RGB image with mesh overlay
+        """
+        if len(mesh_uv) == 0:
+            return image
+        
+        output = image.copy()
+        H, W = output.shape[:2]
+        
+        # Draw edges first (so vertices are on top)
+        if draw_edges and mesh_edges is not None:
+            for edge in mesh_edges:
+                idx1, idx2 = edge[0], edge[1]
+                if idx1 >= len(mesh_uv) or idx2 >= len(mesh_uv):
+                    continue
+                
+                p1 = mesh_uv[idx1]
+                p2 = mesh_uv[idx2]
+                
+                # Skip edges with points outside image
+                if (p1[0] < 0 or p1[0] >= W or p1[1] < 0 or p1[1] >= H or
+                    p2[0] < 0 or p2[0] >= W or p2[1] < 0 or p2[1] >= H):
+                    continue
+                
+                pt1 = (int(p1[0]), int(p1[1]))
+                pt2 = (int(p2[0]), int(p2[1]))
+                cv2.line(output, pt1, pt2, edge_color, edge_thickness)
+        
+        # Draw vertices
+        if draw_vertices:
+            for uv in mesh_uv:
+                u, v = int(uv[0]), int(uv[1])
+                if 0 <= u < W and 0 <= v < H:
+                    cv2.circle(output, (u, v), vertex_radius, vertex_color, -1)
+        
+        return output
+
     def update_2d(
         self,
         rgb: np.ndarray,
