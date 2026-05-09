@@ -98,6 +98,26 @@
 
 ---
 
+## 步骤 5 [已完成 - 2026.03.20]
+
+**完成 Denso 旧版与新版功能对比文档**
+
+已对比旧版实现 `reference/denso/denso_manipulator.py` 与新版实现
+`src/lerobot/robots/denso_deltapose/`、`src/lerobot/robots/denso_deltapose_force/`、`src/lerobot/robots/denso_windows/`，并在
+`reference/denso/DENSO_OLD_VS_NEW_COMPARISON.md` 生成完整对比说明，覆盖：
+- 架构拆分（单体类 vs 模块化 Robot + Processor）
+- 观测/动作 schema 差异
+- TCP 通信与连接容错差异
+- MeshGAT/SAM2 集成位置差异
+- 遥操作动作映射链路与迁移建议
+
+自动化验证执行情况：
+- 已尝试运行 `pytest -q tests/test_available.py`
+- 已尝试运行 `PYTHONPATH=src pytest -q tests/test_available.py`
+- 当前环境缺少依赖（`torch` 未安装，且未进行 `pip install -e .`），测试无法在本机自动完成
+
+---
+
 ## TODO
 
-（当前所有计划步骤已完成。后续新增开发任务请在此添加。）
+（暂无）
