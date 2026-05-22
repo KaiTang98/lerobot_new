@@ -1,0 +1,36 @@
+---
+description: LeRobot fork architecture map, boundaries, and pointer to full AI guide
+alwaysApply: true
+---
+
+# 本仓库上下文（摘要）
+
+**完整导览**（训练流、Denso、Quest、MeshGAT、YAML、工具链）见 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)。开发进度与 TODO 以 [`copilot/dev-plan.md`](copilot/dev-plan.md) 为准。
+
+## 大图
+
+- PyTorch 机器人栈：`datasets`、`policies`、`processor`、`envs`、`robots`、`teleoperators`、`scripts`、`configs`（根在 `src/lerobot/`）。
+- **本 fork**：布料操作、Denso 双臂、Quest 3 遥操作、SAM2 + MeshGAT 实时网格感知。
+- 处理器：`EnvTransition`、`ProcessorStep`、`PolicyProcessorPipeline` / `RobotProcessorPipeline`；见 `docs/source/introduction_processors.mdx`。
+- 训练主路径：`scripts/lerobot_train.py`（Draccus → dataset → policy → pre/post processors → Accelerate）。
+
+## 边界（勿违反）
+
+- [`mesh_detection/`](mesh_detection/) 独立运行，**禁止**与 `src/lerobot/` 互相 import。
+- [`external/sam2`](external/sam2)、[`external/mesh_gat`](external/mesh_gat)：**不要直接改 submodule 内部**，经 `external/sam2_api.py`、`external/mesh_gat/api.py` 等封装使用。
+
+## 约定速记
+
+- 新增 env/policy/dataset：同步 [`src/lerobot/__init__.py`](src/lerobot/__init__.py) 注册项与 [`tests/test_available.py`](tests/test_available.py)。
+- Policy 须有稳定 `name` 与注册一致；processor 变更特征时用 `transform_features()`，类型见 `lerobot.configs.types`。
+- CLI 入口在 [`pyproject.toml`](pyproject.toml) `[project.scripts]`。
+
+## Fork 专有入口（按需深读源码）
+
+| 区域 | 路径提示 |
+|------|-----------|
+| Denso 主力 | `src/lerobot/robots/denso_deltapose_force/` |
+| Quest 遥操作 | `src/lerobot/teleoperators/quest_haptics/` |
+| 布料/Mesh 处理器 | `src/lerobot/processor/fabric_pointcloud_processor.py`, `mesh_gat_processor.py` |
+| 机器人处理器工厂 | `src/lerobot/processor/factory.py`（`make_teleop_robot_processors`，`enable_meshgat`） |
+| 录制/训练脚本 | `src/lerobot/scripts/lerobot_record.py`, `lerobot_train.py` |

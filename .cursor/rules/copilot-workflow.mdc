@@ -1,0 +1,44 @@
+---
+description: Scope, dev-plan workflow, docs, tests, and agent task loop (from copilot/)
+alwaysApply: true
+---
+
+# 工作流与门禁
+
+权威全文见 [`copilot/copilot-requirements.md`](copilot/copilot-requirements.md)；此处为 Cursor 默认上下文摘要。
+
+## 范围
+
+仅在**本仓库（lerobot_new）**内做代码编辑与开发任务；不要改动或涉及本工作区外的其它包或路径。
+
+## 执行任务前
+
+- 完整阅读 [`copilot/dev-plan.md`](copilot/dev-plan.md)。
+- 架构与模块关系见 [`copilot/architecture.md`](copilot/architecture.md)。
+- 仓库级导览见 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)。
+
+## 开发与文档
+
+- 相同类型内容只在一处维护，避免重复长篇文档。
+- 新用法或变更必须写入 [`README_new.md`](README_new.md)（含新 CLI 与功能说明）；如无对应章节则增补。
+- 工作流有变时同步更新 [`README.md`](README.md)（及需要时的 `copilot/copilot-requirements.md`）。
+- 代码与注释英文；面向人的说明文档中文。
+
+## `dev-plan.md` 约定
+
+- 用 **TODO** 区分已完成与待办；每完成一步：将该项移到 TODO 之前，标题加 `[已完成 - yyyy.mm.dd]`，并理顺表述。
+- 重大功能/里程碑完成后必须更新 `dev-plan.md`；有技术栈变更时注明。
+
+## 工程原则（摘要）
+
+不猜接口先查文档；边界与需求先与人类对齐并留痕；优先复用既有接口；验证与自动化测试能合并则合并到 `test.py`（或项目约定测试位置）；最小实现、职责清晰、多文件模块、避免单体巨文件；一次主要改一个模块；谨慎重构。
+
+## 测试
+
+每步修改后，若可全自动、无需人工检查的验证，应纳入自动化测试（如合并进 `test.py` 或 pytest 用例）。
+
+## 默认任务指令（原 #指令，去重）
+
+阅读 `copilot/` 下全部相关文件，依据 `copilot/dev-plan.md` 接续未完成的计划步骤；每步完成后更新 `dev-plan.md`（含 TODO 分区与日期标记）；尽量自动运行测试验证，直到必须人工介入为止。
+
+若问题缺上下文或边界不清，主动向用户提问；并基于对项目的理解提示可能带来显著收益的要点。
