@@ -45,7 +45,7 @@ lerobot-record --config configs/denso_deltapose_force_meshgat.yaml
 ```bash
 lerobot-record \
   --robot.type=denso_deltapose_force \
-  --robot.server_ip=192.168.2.100 \
+  --robot.server_ip=169.254.55.221 \
   --robot.server_port=12345 \
   --robot.fps=100 \
   --robot.cameras='{
@@ -101,7 +101,7 @@ lerobot-record --config configs/denso_deltapose_force_standard.yaml
 ```bash
 lerobot-record \
   --robot.type=denso_deltapose_force \
-  --robot.server_ip=192.168.2.100 \
+  --robot.server_ip=169.254.55.221 \
   --robot.server_port=12345 \
   --robot.cameras='{
     camera_l515: {

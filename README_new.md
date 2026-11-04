@@ -62,7 +62,7 @@ lerobot-record --config configs/denso_deltapose_force_meshgat.yaml
 # Denso DeltaPose Force 机器人 + Quest 3 遥操作
 lerobot-record \
     --robot.type=denso_deltapose_force \
-    --robot.server_ip=192.168.2.105 \
+    --robot.server_ip=169.254.55.221 \
     --robot.server_port=12345 \
     --robot.fps=100 \
     --robot.cameras='{"camera_l515": {"type": "intelrealsense", "serial_number_or_name": "f1181599", "width": 640, "height": 480, "fps": 30, "use_depth": true, "color_mode": "RGB"}}' \
@@ -141,7 +141,7 @@ lerobot-record \
 # Denso + Quest 3 遥操作
 lerobot-teleoperate \
     --robot.type=denso_deltapose_force \
-    --robot.server_ip=192.168.2.105 \
+    --robot.server_ip=169.254.55.221 \
     --robot.server_port=12345 \
     --teleop.type=bi_quest_haptics \
     --fps=30
@@ -211,7 +211,7 @@ lerobot-train \
 lerobot-eval \
     --policy.path=outputs/train/fabric_act/checkpoints/last/pretrained_model \
     --robot.type=denso_deltapose_force \
-    --robot.server_ip=192.168.2.105 \
+    --robot.server_ip=169.254.55.221 \
     --robot.server_port=12345 \
     --dataset.repo_id=${HF_USER}/denso_fabric_manipulation \
     --eval.num_episodes=10
@@ -222,7 +222,7 @@ lerobot-eval \
 ```bash
 lerobot-record \
     --robot.type=denso_deltapose_force \
-    --robot.server_ip=192.168.2.105 \
+    --robot.server_ip=169.254.55.221 \
     --policy.path=outputs/train/fabric_act/checkpoints/last/pretrained_model \
     --dataset.repo_id=${HF_USER}/eval_dataset \
     --dataset.single_task="Fold the fabric" \
@@ -255,7 +255,7 @@ lerobot-info \
 ```bash
 lerobot-replay \
     --robot.type=denso_deltapose_force \
-    --robot.server_ip=192.168.2.105 \
+    --robot.server_ip=169.254.55.221 \
     --dataset.repo_id=${HF_USER}/denso_fabric_manipulation \
     --dataset.root=data/lerobot \
     --episode=0
