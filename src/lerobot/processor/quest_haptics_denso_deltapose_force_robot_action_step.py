@@ -109,8 +109,11 @@ class QuestHapticsDensoDeltaPoseForceRobotActionStep(ProcessorStep):
             r_euler = np.zeros(3, dtype=np.float32)
 
         # Rotation deltas from quaternion delta, expressed as XYZ Euler (radians)
-        l_rx, l_ry, l_rz = float(l_euler[0]), float(l_euler[1]), float(l_euler[2])
-        r_rx, r_ry, r_rz = float(r_euler[0]), float(r_euler[1]), float(r_euler[2])
+        # l_rx, l_ry, l_rz = float(l_euler[0]), float(l_euler[1]), float(l_euler[2])
+        # r_rx, r_ry, r_rz = float(r_euler[0]), float(r_euler[1]), float(r_euler[2])
+        l_rx, l_ry, l_rz = 0.0, 0.0, 0.0
+        r_rx, r_ry, r_rz = 0.0, 0.0, 0.0
+
 
         # Start/end flags
         start_A = 1 if active_left else 0

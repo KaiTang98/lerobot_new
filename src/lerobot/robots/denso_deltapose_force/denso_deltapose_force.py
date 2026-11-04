@@ -423,7 +423,9 @@ class DensoDeltaPoseForce(Robot):
             rrz = float(np.clip(rrz, -1.0, 1.0))
 
             # Build 6-DoF delta pose arrays
-            action_A = [lx, ly, 0.0, 0.0, 0.0, lrz]
+            lrx = lry = lrz = 0.0
+            action_A = [lx, ly, lz, lrx, lry, lrz]
+            # action_A = [lx, ly, 0.0, 0.0, 0.0, lrz]
             action_B = [rx, ry, 0.0, 0.0, 0.0, rrz]
             # action_A = [lx, ly, lz, 0.0, 0.0, 0.0]
             # action_B = [rx, ry, rz, 0.0, 0.0, 0.0]
