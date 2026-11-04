@@ -1,0 +1,37 @@
+# RobotA + Robotiq + L515. One episode per launch; change task/settings here.
+robot:
+  type: denso_robotiq
+  server_ip: 169.254.55.221
+  server_port: 12345
+  hardware_enabled: true
+  gripper_port: /dev/ttyXRUSB0
+  gripper_speed: 50
+  gripper_force: 50
+  initial_gripper_closed: false
+  gain_xyz: [1.0, 1.0, 1.0]
+  max_offset_mm: [500.0, 500.0, 100.0]
+  deadzone_mm: 1.0
+  cameras:
+    camera_l515:
+      type: intelrealsense
+      serial_number_or_name: f1181599
+      width: 640
+      height: 480
+      fps: 30
+      use_depth: false
+      enable_auto_exposure: true
+      enable_auto_white_balance: true
+teleop:
+  type: bi_quest_haptics
+dataset:
+  repo_id: ktang/denso_robotiq_smoke
+  single_task: Pick up the object and place it in the red basket.
+  fps: 30
+  num_episodes: 1
+  episode_time_s: 60
+  reset_time_s: 0
+  video: true
+  push_to_hub: false
+display_data: false
+play_sounds: true
+resume: false

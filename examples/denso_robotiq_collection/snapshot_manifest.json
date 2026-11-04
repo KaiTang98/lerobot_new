@@ -1,0 +1,72 @@
+{
+  "source_directory": "/home/ktang/ws/data/261104_1357_TeleTest",
+  "captured_at": "2026-11-04T07:29:49.153718+00:00",
+  "copied_files": [
+    {
+      "path": "start_record.py",
+      "sha256": "acc0bcf9973906e4f11eb8ed0329eba8c2f035d329e864dd0062e835f3ab118b"
+    },
+    {
+      "path": "start_record.sh",
+      "sha256": "f622d8a07c7d4c85627dd2adda738230e707d16c2a5eaa5751e3fee6dffc4222"
+    },
+    {
+      "path": "record_feedback.py",
+      "sha256": "797276098c32cbf3a2c8fb8c560a2907120fe3ff4b00ded9191ef5bc5f7e228e"
+    },
+    {
+      "path": "collect_red_basket.yaml",
+      "sha256": "dcb77b1a202111f1284fda4b89e82b06334e2e2317db9585c17f20b3200c0d99"
+    },
+    {
+      "path": "sounds/start.wav",
+      "sha256": "5990300dcb22113aaaa3468129607d5affa8fe0fc54ea80568b283736742c732"
+    },
+    {
+      "path": "sounds/warmup.wav",
+      "sha256": "5da7ef46f29fe23c69332b6666b24a3d431dd5dacd5a3c592a383fae2b1a9186"
+    },
+    {
+      "path": "sounds/saved.wav",
+      "sha256": "e17f23141a3569e54732569dd3d9070663b5e131e47498f4d041a0bf1cf9c057"
+    }
+  ],
+  "robot_sources": [
+    {
+      "path": "src/lerobot/robots/denso_robotiq/__init__.py",
+      "sha256": "4d5199668133e18e57c82d9e35f4ff6e40d2a54c56f962ce0232d059c3038c70"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/__main__.py",
+      "sha256": "f38fd2f2c920c29c828645e87ed64743d567aaaef7fba7a15d2c7d7f8094f91f"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/cli.py",
+      "sha256": "f37cedc4e8f3e18c604c769672550cdd07df0ef346af0174318998ccfd3ab378"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/config_denso_robotiq.py",
+      "sha256": "9cbddce397fd051e4734226e4f06843d74d1b3762ebf02bb13feb1a73ace669e"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/core.py",
+      "sha256": "89c81292fc55ec9c82a89c5b5baaf36408c79cc7b918761b240486240c7d0467"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/denso_robotiq.py",
+      "sha256": "c3e784bdb7a16de7cb0c5fad24c1145e2bf98bcd7ca82898c504c49dd3c2a253"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/gripper.py",
+      "sha256": "1df9ace231b78947a927060749b5db4c744725c103556518cad42e145de988d2"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/quest_processor.py",
+      "sha256": "8f39f81c503030a8bbda2264fbc5a6190ac9cd1779dd9e703b0f3f2ca39d8bb9"
+    },
+    {
+      "path": "src/lerobot/robots/denso_robotiq/transport.py",
+      "sha256": "0d7283d1c8aa45ae31236c49e8d05ea2dd958a8feec945a41d6b632f5c8f9f4c"
+    }
+  ]
+}
