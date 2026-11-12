@@ -1,0 +1,76 @@
+{
+  "installed_at": "2026-11-03T10:54:13.370931+08:00",
+  "target": "/home/ktang/ws/lerobot_new/src/lerobot/robots/denso_robotiq",
+  "created": [
+    "__init__.py",
+    "__main__.py",
+    "cli.py",
+    "config_denso_robotiq.py",
+    "core.py",
+    "denso_robotiq.py",
+    "gripper.py",
+    "quest_processor.py",
+    "README_CODEX.md",
+    "transport.py"
+  ],
+  "unchanged": [],
+  "files": {
+    "__init__.py": {
+      "sha256": "4d5199668133e18e57c82d9e35f4ff6e40d2a54c56f962ce0232d059c3038c70"
+    },
+    "__main__.py": {
+      "sha256": "f38fd2f2c920c29c828645e87ed64743d567aaaef7fba7a15d2c7d7f8094f91f"
+    },
+    "cli.py": {
+      "sha256": "f37cedc4e8f3e18c604c769672550cdd07df0ef346af0174318998ccfd3ab378"
+    },
+    "config_denso_robotiq.py": {
+      "sha256": "574d01bd71fdce06db7619d2f2ceb251d04e95c4bf25655bde4b1096dbfa1b96"
+    },
+    "core.py": {
+      "sha256": "89c81292fc55ec9c82a89c5b5baaf36408c79cc7b918761b240486240c7d0467"
+    },
+    "denso_robotiq.py": {
+      "sha256": "c3e784bdb7a16de7cb0c5fad24c1145e2bf98bcd7ca82898c504c49dd3c2a253"
+    },
+    "gripper.py": {
+      "sha256": "1df9ace231b78947a927060749b5db4c744725c103556518cad42e145de988d2"
+    },
+    "quest_processor.py": {
+      "sha256": "8f39f81c503030a8bbda2264fbc5a6190ac9cd1779dd9e703b0f3f2ca39d8bb9"
+    },
+    "README_CODEX.md": {
+      "sha256": "2b4fb4de0649324cc285c4dffbbe6599efbed3b12243093d496f0924c0510a83"
+    },
+    "transport.py": {
+      "sha256": "0d7283d1c8aa45ae31236c49e8d05ea2dd958a8feec945a41d6b632f5c8f9f4c"
+    }
+  },
+  "scope": "Only files in this directory; no other project/config files changed",
+  "devices_started": false,
+  "postinstall_test": {
+    "status": "passed",
+    "checked_at": "2026-11-03T11:10:53.207142+08:00",
+    "source_hashes_verified": true,
+    "real_api_fake_devices": {
+      "mode": "installed",
+      "registered_type": "denso_robotiq",
+      "class_module": "lerobot.robots.denso_robotiq.denso_robotiq",
+      "python": "/home/ktang/anaconda3/envs/lerobot_new/bin/python",
+      "config_cli_parse": true,
+      "generic_robot_factory": true,
+      "real_processor_pipeline": true,
+      "fake_device_send_and_observation": true,
+      "dataset_action_shape": [
+        4
+      ],
+      "dataset_observation_shape": [
+        24
+      ],
+      "real_socket_or_serial_opened": false,
+      "existing_project_files_modified": false
+    },
+    "check_cli_stdout": "Registered type: denso_robotiq\nClass: lerobot.robots.denso_robotiq.denso_robotiq.DensoRobotiq\nhardware_enabled: False\nNo robot constructed; no camera, TCP, serial, activation or calibration opened.\n",
+    "hardware_tested": false
+  }
+}
