@@ -55,6 +55,67 @@ def build_payload(action, max_offset_mm, now_ns, max_age_s):
             'sm_B':{'action':[0.0]*6, 'start_B':0, 'end_B':1, 'button_B':[0,0]}}
 
 
+def extract_controller_telemetry(msg):
+    """Extract optional RobotA telemetry from a decoded Windows JSON packet.
+
+    This function is not wired into StateDecoder or the control path. A complete
+    valid record returns copied arrays. Otherwise all data fields remain None,
+    with telemetry_valid=False and a reason; no missing value becomes zero.
+    Numeric JSON values must be finite (booleans and numeric strings are rejected).
+    Windows wall-clock seconds are preserved, not converted to device timestamps.
+    Controller targets retain their TEW definitions and are not execution ACKs.
+    """
+    result = dict.fromkeys((
+        'actual_wrench_A', 'controller_task_A', 'desired_tew_pose_A',
+        'desired_twist_total_A', 'desired_twist_teleop_A', 'desired_wrench_A',
+        'windows_wall_time_s',
+    ))
+    result.update(telemetry_valid=False, telemetry_error=None)
+    if not isinstance(msg, dict):
+        result['telemetry_error'] = 'Packet must be a JSON object'
+        return result
+
+    def number(value, label):
+        if type(value) not in (int, float):
+            raise ValueError(f'{label} must be a finite JSON number')
+        try:
+            valid = math.isfinite(value)
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError(f'{label} must be a finite JSON number')
+        return value
+
+    def vector(key, length):
+        values = msg[key]
+        if not isinstance(values, list) or len(values) != length:
+            raise ValueError(f'{key} must contain exactly {length} JSON numbers')
+        return [number(value, f'{key}[{i}]') for i, value in enumerate(values)]
+
+    try:
+        state = vector('r_state_A', 25)
+        action = vector('r_action_A', 24)
+        timestamp = number(msg['timestamp'], 'timestamp')
+    except KeyError as exc:
+        result['telemetry_error'] = f'Missing field: {exc.args[0]}'
+        return result
+    except ValueError as exc:
+        result['telemetry_error'] = str(exc)
+        return result
+
+    result.update(
+        actual_wrench_A=state[18:24],
+        controller_task_A=state[24],
+        desired_tew_pose_A=action[0:6],
+        desired_twist_total_A=action[6:12],
+        desired_twist_teleop_A=action[12:18],
+        desired_wrench_A=action[18:24],
+        windows_wall_time_s=timestamp,
+        telemetry_valid=True,
+    )
+    return result
+
+
 class StateDecoder:
     """Bounded newline decoder, preserving TCP partial frames and strict state shapes."""
     def __init__(self, limit=1_048_576):
