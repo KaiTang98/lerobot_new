@@ -2,7 +2,8 @@ import json
 import socket
 import threading
 import time
-from .core import StateDecoder
+from copy import deepcopy
+from .core import StateDecoder, extract_controller_telemetry
 
 
 class DensoTransport:
@@ -15,7 +16,7 @@ class DensoTransport:
         self.lock = threading.Lock()
         self.send_lock = threading.Lock()
         self.thread = None
-        self.latest = None
+        self.latest = None  # (state, raw_packet, received_ns, sequence); replace as a whole
         self.error = None
         self.sequence = 0
 
@@ -41,10 +42,10 @@ class DensoTransport:
                     continue
                 if not data:
                     raise ConnectionError('Windows disconnected')
-                for state in decoder.feed(data):
+                for state, raw_packet in decoder.feed_with_raw_packets(data):
                     with self.lock:
                         self.sequence += 1
-                        self.latest = (state, time.monotonic_ns(), self.sequence)
+                        self.latest = (state, raw_packet, time.monotonic_ns(), self.sequence)
                     self.ready.set()
         except Exception as exc:
             if not self.stop.is_set():
@@ -53,16 +54,35 @@ class DensoTransport:
             self.ready.set()
 
     def snapshot(self):
+        state, _, received_ns, seq, age = self._snapshot_record()
+        return dict(state), received_ns, seq, age
+
+    def snapshot_with_telemetry(self):
+        """Copy one complete receive record; this is not a packet history or ACK."""
+        state, raw_packet, received_ns, seq, age = self._snapshot_record()
+        # The receiver replaces records without mutating their contents. Copy
+        # outside the receive lock and never expose the internal nested objects.
+        raw_packet = deepcopy(raw_packet)
+        return {
+            'state': dict(state),
+            'raw_packet': raw_packet,
+            'telemetry': extract_controller_telemetry(raw_packet),
+            'received_ns': received_ns,
+            'sequence': seq,
+            'age_s': age,
+        }
+
+    def _snapshot_record(self):
         with self.lock:
             if self.error:
                 raise RuntimeError('Denso state transport failed') from self.error
             if self.latest is None:
                 raise RuntimeError('Denso state unavailable')
-            state, received_ns, seq = self.latest
+            state, raw_packet, received_ns, seq = self.latest
         age = (time.monotonic_ns()-received_ns)/1e9
         if age>self.config.max_state_age_s:
             raise TimeoutError('Windows state receive cache expired')
-        return dict(state), received_ns, seq, age
+        return state, raw_packet, received_ns, seq, age
 
     def send(self, packet):
         encoded = (json.dumps(packet,allow_nan=False,separators=(',',':'))+'\n').encode()

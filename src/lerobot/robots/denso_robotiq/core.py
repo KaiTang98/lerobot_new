@@ -123,6 +123,17 @@ class StateDecoder:
         self.limit = limit
 
     def feed(self, data):
+        return self._feed(data, preserve_raw=False)
+
+    def feed_with_raw_packets(self, data):
+        """Return (legacy state, full decoded JSON) pairs from the same stream.
+
+        Both entry points consume the shared buffer; feed each received chunk
+        to one entry point only. The raw packet is not filtered by model fields.
+        """
+        return self._feed(data, preserve_raw=True)
+
+    def _feed(self, data, *, preserve_raw):
         self.buffer += data
         if len(self.buffer) > self.limit:
             raise ValueError('State buffer limit exceeded')
@@ -138,7 +149,8 @@ class StateDecoder:
                 if not isinstance(values, list) or len(values) != 25:
                     raise ValueError(f'{key} must contain exactly 25 scalars')
                 arrays.append([finite(x) for x in values])
-            result.append(dict(zip(STATE_KEYS_A, arrays[0][:18])))
+            state = dict(zip(STATE_KEYS_A, arrays[0][:18]))
+            result.append((state, msg) if preserve_raw else state)
         return result
 
 

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import struct
 import unittest
+from unittest.mock import patch
 
 
 # Load the pure module only: no LeRobot registration, sockets or device imports.
@@ -170,6 +171,87 @@ class ControllerTelemetryTests(unittest.TestCase):
             msg[key][0] = float('nan')
             with self.assertRaises(ValueError):
                 core.StateDecoder().feed(wire(msg))
+
+
+class RawPacketDecoderTests(unittest.TestCase):
+    def test_complete_packet_and_unknown_nested_fields(self):
+        msg = packet()
+        msg['future'] = {'nested': [1, {'enabled': True, 'value': None}], 'id': 2**60 + 1}
+        before = copy.deepcopy(msg)
+        records = core.StateDecoder().feed_with_raw_packets(wire(msg))
+        self.assertEqual(len(records), 1)
+        state, raw = records[0]
+        self.assertEqual(state, dict(zip(core.STATE_KEYS_A, map(float, range(18)))))
+        self.assertEqual(raw, before)
+        self.assertEqual(len(raw['r_state_A']), 25)
+        self.assertEqual(len(raw['r_state_B']), 25)
+        self.assertEqual(len(raw['r_action_A']), 24)
+        self.assertEqual(len(raw['r_action_B']), 24)
+        self.assertEqual(msg, before)
+
+    def test_raw_packets_bytewise_and_coalesced(self):
+        first, second = packet(), packet()
+        second['r_state_A'][0] = 99.
+        second['r_action_A'][0] = 999.
+        second['future'] = {'packet': 2}
+        for chunks in ([wire(first) + wire(second)], [bytes([b]) for b in wire(first) + wire(second)]):
+            decoder = core.StateDecoder()
+            records = []
+            for chunk in chunks:
+                records.extend(decoder.feed_with_raw_packets(chunk))
+            self.assertEqual([raw for _, raw in records], [first, second])
+            self.assertEqual([state['curPos_J1_A'] for state, _ in records], [0., 99.])
+
+    def test_shared_partial_buffer_without_duplicate_records(self):
+        blob = wire(packet())
+        decoder = core.StateDecoder()
+        self.assertEqual(decoder.feed(blob[:15]), [])
+        self.assertEqual(len(decoder.feed_with_raw_packets(blob[15:])), 1)
+        self.assertEqual(decoder.feed(b''), [])
+        self.assertEqual(decoder.feed_with_raw_packets(b''), [])
+        self.assertEqual(decoder.feed_with_raw_packets(blob[:15]), [])
+        self.assertEqual(len(decoder.feed(blob[15:])), 1)
+
+    def test_one_json_decode_per_complete_packet(self):
+        for method in ('feed', 'feed_with_raw_packets'):
+            with self.subTest(method=method):
+                decoder = core.StateDecoder()
+                with patch.object(core.json, 'loads', wraps=core.json.loads) as loads:
+                    result = getattr(decoder, method)(wire(packet()) * 2)
+                self.assertEqual(len(result), 2)
+                self.assertEqual(loads.call_count, 2)
+
+    def test_optional_invalid_values_remain_in_raw_packet(self):
+        for missing in (False, True):
+            msg = packet()
+            if missing:
+                del msg['r_action_A']
+                del msg['timestamp']
+            else:
+                msg['r_action_A'] = ['invalid', {'future': 'preserve me'}]
+                msg['timestamp'] = 'not a timestamp'
+            state, raw = core.StateDecoder().feed_with_raw_packets(wire(msg))[0]
+            self.assertEqual(len(state), 18)
+            self.assertEqual(raw, msg)
+            self.assertFalse(core.extract_controller_telemetry(raw)['telemetry_valid'])
+
+    def test_required_state_and_buffer_errors_match_legacy(self):
+        bad_shape = packet()
+        bad_shape['r_state_B'].pop()
+        nonfinite = packet()
+        nonfinite['r_state_A'][4] = float('inf')
+        for blob in (wire(bad_shape), wire(nonfinite), b'{broken}\n', b'\xff\n'):
+            errors = []
+            for method in ('feed', 'feed_with_raw_packets'):
+                try:
+                    getattr(core.StateDecoder(), method)(blob)
+                except Exception as exc:
+                    errors.append((type(exc), str(exc)))
+            self.assertEqual(len(errors), 2)
+            self.assertEqual(errors[0], errors[1])
+        for method in ('feed', 'feed_with_raw_packets'):
+            with self.assertRaisesRegex(ValueError, 'State buffer limit exceeded'):
+                getattr(core.StateDecoder(limit=4), method)(b'12345')
 
 
 if __name__ == '__main__':
