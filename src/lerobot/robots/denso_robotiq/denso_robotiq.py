@@ -6,6 +6,7 @@ its force/inference send_action, swallowed send errors or permissive state parse
 import json
 import logging
 import time
+from copy import deepcopy
 from pathlib import Path
 from lerobot.robots.robot import Robot
 from lerobot.cameras.utils import make_cameras_from_configs
@@ -35,6 +36,7 @@ class DensoRobotiq(Robot):
         self._last_gripper_goal = int(config.initial_gripper_closed)
         self._last_captured_ns = None
         self._last_reference_id = 0
+        self._reset_record_telemetry()
 
     @property
     def action_features(self):
@@ -72,6 +74,7 @@ class DensoRobotiq(Robot):
             raise RuntimeError('Review candidate: explicit hardware_enabled is required for device I/O')
         if self.config.gripper_speed is None or self.config.gripper_force is None:
             raise ValueError('Explicit reviewed gripper_speed and gripper_force are required')
+        self._reset_record_telemetry()
         try:
             if self.config.diagnostics_path:
                 # Never overwrite an earlier session. Caller chooses a new path.
@@ -97,9 +100,16 @@ class DensoRobotiq(Robot):
             self._diag.flush()
 
     def get_observation(self):
+        # Invalidate the previous pair even if this read fails partway through.
+        self._last_observation_record = None
+        self._last_action_record = None
         if not self.is_connected:
             raise RuntimeError('Robot is not connected')
-        state, received_ns, seq, age = self._transport.snapshot()
+        self._observation_sequence += 1
+        observation_start_ns = time.monotonic_ns()
+        snapshot = self._transport.snapshot_with_telemetry()
+        state = snapshot['state']
+        received_ns, seq, age = snapshot['received_ns'], snapshot['sequence'], snapshot['age_s']
         grip, start_ns, done_ns, grip_age, written = self._gripper.snapshot()
         obs = {**state, 'state_receive_age_s':age,
                'gripper_position_raw':float(grip['position_raw']),
@@ -114,14 +124,31 @@ class DensoRobotiq(Robot):
             camera_read_intervals[key] = [t0,time.monotonic_ns()]
             if obs[key] is None:
                 raise RuntimeError(f'Camera {key} returned no image')
-        self._event({'event':'observation','local_ns':time.monotonic_ns(),
+        observation_end_ns = time.monotonic_ns()
+        self._event({'event':'observation','local_ns':observation_end_ns,
                      'state_receive_ns':received_ns,'state_sequence':seq,
                      'gripper_read_start_ns':start_ns,'gripper_read_end_ns':done_ns,
                      'gripper_written_revision':written,'camera_read_intervals':camera_read_intervals,
                      'note':'Receive/read timestamps, NOT source acquisition timestamps'})
+        self._last_observation_record = {
+            'observation_id': self._observation_sequence,
+            'read_start_ns': observation_start_ns,
+            'read_end_ns': observation_end_ns,
+            'transport': snapshot,
+            'gripper': {
+                'state': deepcopy(grip),
+                'read_start_ns': start_ns,
+                'read_end_ns': done_ns,
+                'age_s': grip_age,
+                'written_revision': written,
+            },
+            'camera_read_intervals': camera_read_intervals,
+        }
         return obs
 
     def send_action(self, action, is_infer=False):
+        # A rejected attempt must not expose an earlier action as this attempt.
+        self._last_action_record = None
         if not self.is_connected:
             raise RuntimeError('Robot is not connected')
         if is_infer:
@@ -156,9 +183,38 @@ class DensoRobotiq(Robot):
             raise
         finally:
             event['send_end_ns'] = time.monotonic_ns()
+            self._last_action_record = deepcopy({
+                **event,
+                'packet': packet,
+                'observation_id': (self._last_observation_record['observation_id']
+                                   if self._last_observation_record is not None else None),
+            })
             self._event(event)
         # Exactly the normalized values used to create the packet; return no force labels.
         return {k:float(action[k]) for k in ACTION_KEYS}
+
+    def _reset_record_telemetry(self):
+        self._observation_sequence = 0
+        self._last_observation_record = None
+        self._last_action_record = None
+
+    def get_record_telemetry(self):
+        """Copy the latest control-loop records without reading any device.
+
+        Call on the same thread as get_observation/send_action. A new observation
+        clears the previous action; None means no completed observation or no
+        action reached the send attempt. A failed send can have an action record:
+        inspect tcp_sent/gripper_enqueued/error, never treat it as an RT ACK.
+        Times are Ubuntu monotonic nanoseconds (ages in seconds); the raw packet
+        retains its original Windows wall-clock timestamp. Camera intervals are
+        API read times, not exposure times. No images or device times are invented.
+        Only the latest pair is retained, and cleanup clears it.
+        """
+        return deepcopy({
+            'schema_version': 1,
+            'observation': self._last_observation_record,
+            'action': self._last_action_record,
+        })
 
     def disconnect(self):
         if self._connected and self._transport:
@@ -173,6 +229,7 @@ class DensoRobotiq(Robot):
 
     def _cleanup(self):
         self._connected = False
+        self._reset_record_telemetry()
         failures = []
         for obj in [*self.cameras.values(),self._gripper,self._transport]:
             if obj is None: continue
