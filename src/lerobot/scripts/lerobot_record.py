@@ -265,6 +265,7 @@ def record_loop(
     control_time_s: int | None = None,
     single_task: str | None = None,
     display_data: bool = False,
+    telemetry=None,
 ):
     if dataset is not None and dataset.fps != fps:
         raise ValueError(f"The dataset fps should be equal to requested fps ({dataset.fps} != {fps}).")
@@ -372,6 +373,13 @@ def record_loop(
         else:
             _sent_action = robot.send_action(robot_action_to_send)
 
+        frame_telemetry = None
+        if telemetry is not None and dataset is not None and telemetry.enabled:
+            try:
+                frame_telemetry = robot.get_record_telemetry()
+            except Exception as exc:
+                telemetry.fail(exc)
+
         if policy is None and teleop is not None:
             teleop.send_feedback(obs)
 
@@ -380,6 +388,8 @@ def record_loop(
             action_frame = build_dataset_frame(dataset.features, action_values, prefix=ACTION)
             frame = {**observation_frame, **action_frame, "task": single_task}
             dataset.add_frame(frame)
+            if telemetry is not None and frame_telemetry is not None:
+                telemetry.frame_added(dataset.episode_buffer, frame_telemetry, action_frame, _sent_action)
 
         if display_data:
             log_rerun_data(observation=obs_processed, action=action_values)
@@ -460,199 +470,194 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             },
         )
 
-    robot.connect()
+    telemetry = None
+    if getattr(cfg.robot, "record_telemetry", False):
+        if robot.name != "denso_robotiq" or not callable(getattr(robot, "get_record_telemetry", None)):
+            raise ValueError("record_telemetry requires the reviewed denso_robotiq recording interface")
+        from lerobot.robots.denso_robotiq.telemetry_writer import TelemetryWriter
+
+        telemetry = TelemetryWriter(dataset.root, cfg.dataset.repo_id, cfg.dataset.fps)
+        logging.info("Additional telemetry: %s", telemetry.path)
+
+    telemetry_error = None
+    try:
+        robot.connect()
     
-    # Update MeshGAT processor with actual camera intrinsics after connection
-    if hasattr(cfg.robot, 'enable_meshgat') and cfg.robot.enable_meshgat:
-        camera_key = cfg.robot.meshgat_camera_key
-        camera_cfg = cfg.robot.cameras[camera_key]
+        # Update MeshGAT processor with actual camera intrinsics after connection
+        if hasattr(cfg.robot, 'enable_meshgat') and cfg.robot.enable_meshgat:
+            camera_key = cfg.robot.meshgat_camera_key
+            camera_cfg = cfg.robot.cameras[camera_key]
         
-        # Update processor with actual runtime intrinsics
-        for step in robot_observation_processor.steps:
-            if hasattr(step, 'fx') and hasattr(step, 'depth_scale'):
-                # This is the FabricPointCloudProcessorStep
-                if camera_cfg.camera_intrinsics is not None:
-                    step.fx = float(camera_cfg.camera_intrinsics[0][0])
-                    step.fy = float(camera_cfg.camera_intrinsics[1][1])
-                    step.cx = float(camera_cfg.camera_intrinsics[0][2])
-                    step.cy = float(camera_cfg.camera_intrinsics[1][2])
-                    step._intrinsics_matrix = np.array([
-                        [step.fx, 0.0, step.cx],
-                        [0.0, step.fy, step.cy],
-                        [0.0, 0.0, 1.0]
-                    ], dtype=np.float32)
-                if camera_cfg.depth_scale is not None:
-                    step.depth_scale = camera_cfg.depth_scale
+            # Update processor with actual runtime intrinsics
+            for step in robot_observation_processor.steps:
+                if hasattr(step, 'fx') and hasattr(step, 'depth_scale'):
+                    # This is the FabricPointCloudProcessorStep
+                    if camera_cfg.camera_intrinsics is not None:
+                        step.fx = float(camera_cfg.camera_intrinsics[0][0])
+                        step.fy = float(camera_cfg.camera_intrinsics[1][1])
+                        step.cx = float(camera_cfg.camera_intrinsics[0][2])
+                        step.cy = float(camera_cfg.camera_intrinsics[1][2])
+                        step._intrinsics_matrix = np.array([
+                            [step.fx, 0.0, step.cx],
+                            [0.0, step.fy, step.cy],
+                            [0.0, 0.0, 1.0]
+                        ], dtype=np.float32)
+                    if camera_cfg.depth_scale is not None:
+                        step.depth_scale = camera_cfg.depth_scale
     
-    if teleop is not None:
-        teleop.connect()
+        if teleop is not None:
+            teleop.connect()
 
-    listener, events = init_keyboard_listener()
+        listener, events = init_keyboard_listener()
 
-    log_say(f"Warmup Record.", cfg.play_sounds)
-    time.sleep(2.0)
-    record_loop(
-        robot=robot,
-        events=events,
-        fps=cfg.dataset.fps,
-        teleop_action_processor=teleop_action_processor,
-        robot_action_processor=robot_action_processor,
-        robot_observation_processor=robot_observation_processor,
-        teleop=teleop,
-        policy=policy,
-        preprocessor=preprocessor,
-        postprocessor=postprocessor,
-        dataset=None,
-        control_time_s=5,
-        single_task=cfg.dataset.single_task,
-        display_data=cfg.display_data,
-    )
+        if telemetry is not None:
+            telemetry.phase("warmup", "start")
+        log_say(f"Warmup Record.", cfg.play_sounds)
+        time.sleep(2.0)
+        record_loop(
+            robot=robot,
+            events=events,
+            fps=cfg.dataset.fps,
+            teleop_action_processor=teleop_action_processor,
+            robot_action_processor=robot_action_processor,
+            robot_observation_processor=robot_observation_processor,
+            teleop=teleop,
+            policy=policy,
+            preprocessor=preprocessor,
+            postprocessor=postprocessor,
+            dataset=None,
+            control_time_s=5,
+            single_task=cfg.dataset.single_task,
+            display_data=cfg.display_data,
+        )
 
-    with VideoEncodingManager(dataset):
-        recorded_episodes = 0
-        while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
+        if telemetry is not None:
+            telemetry.phase("warmup", "end")
 
-            # Connect to robot server
-            print(f"[CLIENT] Attempting to connect to robot task server at 192.168.2.105:12344...")
-            while False:
-                try:
+        with VideoEncodingManager(dataset):
+            recorded_episodes = 0
+            while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
 
-                    import socket, json
-                    SERVER_IP = "192.168.2.105"
-                    TASK_PORT = 12344
-                    RECV_BUFFER = 4096
-                    SOCKET_TIMEOUT = 1.0
+                # Connect to robot server
+                print(f"[CLIENT] Attempting to connect to robot task server at 192.168.2.105:12344...")
+                while False:
+                    try:
 
-                    def send_init_flag(sock):
-                        """
-                        Send the initFlag=1 message as JSON with a trailing newline.
-                        """
-                        msg = {"initFlag": 1,
-                            "doubleinitFlag": 0
-                            }
-                        data = (json.dumps(msg) + "\n").encode("utf-8")
-                        sock.sendall(data)
+                        import socket, json
+                        SERVER_IP = "192.168.2.105"
+                        TASK_PORT = 12344
+                        RECV_BUFFER = 4096
+                        SOCKET_TIMEOUT = 1.0
 
-                    def send_doubleinit_flag(sock):
-                        """
-                        Send the doubleinitFlag=1 message as JSON with a trailing newline.
-                        """
-                        msg = {"initFlag": 0,
-                            "doubleinitFlag": 1
-                            }
-                        data = (json.dumps(msg) + "\n").encode("utf-8")
-                        sock.sendall(data)
+                        def send_init_flag(sock):
+                            """
+                            Send the initFlag=1 message as JSON with a trailing newline.
+                            """
+                            msg = {"initFlag": 1,
+                                "doubleinitFlag": 0
+                                }
+                            data = (json.dumps(msg) + "\n").encode("utf-8")
+                            sock.sendall(data)
 
-                    def send_clear_init_flag(sock):
-                        """
-                        Send the doubleinitFlag=1 message as JSON with a trailing newline.
-                        """
-                        msg = {"initFlag": 0,
-                            "doubleinitFlag": 0
-                            }
-                        data = (json.dumps(msg) + "\n").encode("utf-8")
-                        sock.sendall(data)
+                        def send_doubleinit_flag(sock):
+                            """
+                            Send the doubleinitFlag=1 message as JSON with a trailing newline.
+                            """
+                            msg = {"initFlag": 0,
+                                "doubleinitFlag": 1
+                                }
+                            data = (json.dumps(msg) + "\n").encode("utf-8")
+                            sock.sendall(data)
 
-                    def read_robot_init_flag(sock, buffer=b""):
-                        """
-                        Read from the socket until a full line is received.
-                        Parse JSON and return the value of "robot_init" (default None).
-                        Returns (flag, leftover_bytes).
-                        """
-                        try:
-                            chunk = sock.recv(RECV_BUFFER)
-                            if not chunk:
-                                # Connection closed
+                        def send_clear_init_flag(sock):
+                            """
+                            Send the doubleinitFlag=1 message as JSON with a trailing newline.
+                            """
+                            msg = {"initFlag": 0,
+                                "doubleinitFlag": 0
+                                }
+                            data = (json.dumps(msg) + "\n").encode("utf-8")
+                            sock.sendall(data)
+
+                        def read_robot_init_flag(sock, buffer=b""):
+                            """
+                            Read from the socket until a full line is received.
+                            Parse JSON and return the value of "robot_init" (default None).
+                            Returns (flag, leftover_bytes).
+                            """
+                            try:
+                                chunk = sock.recv(RECV_BUFFER)
+                                if not chunk:
+                                    # Connection closed
+                                    return None, buffer
+                            except socket.timeout:
                                 return None, buffer
-                        except socket.timeout:
-                            return None, buffer
 
-                        buffer += chunk
-                        if b"\n" not in buffer:
-                            return None, buffer
+                            buffer += chunk
+                            if b"\n" not in buffer:
+                                return None, buffer
 
-                        line, rest = buffer.split(b"\n", 1)
+                            line, rest = buffer.split(b"\n", 1)
+                            try:
+                                msg = json.loads(line.decode("utf-8").strip())
+                                return msg.get("robot_init", None), rest
+                            except json.JSONDecodeError:
+                                return None, rest
+                        # 1) create socket and connect to server
+                        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                        sock.settimeout(SOCKET_TIMEOUT)
+                        sock.connect((SERVER_IP, TASK_PORT))
+                        print(f"[CLIENT] Connected to {SERVER_IP}:{TASK_PORT}")
+
+                        # 2) send the first initFlag
+                        send_init_flag(sock)
+                        print("[CLIENT] Sent initFlag=1, waiting for robot to acknowledge...")
+
+                        # 3) loop: send initFlag periodically and wait for robot_init==1
+                        while True:
+                            flag, buffer = read_robot_init_flag(sock)
+                            if flag == 1:
+                                print("[CLIENT] Received robot_init=1, start second handshake.")
+                                send_doubleinit_flag(sock)
+                                print("[CLIENT] Sent doubleinitFlag=1, waiting for robot to acknowledge...")
+
+                                while True:
+                                    flag, buffer = read_robot_init_flag(sock)
+                                    if flag == 0:
+                                        print("[CLIENT] Got robot initFlag reset, start the teleoperation loop.")
+                                        send_clear_init_flag(sock)
+                                        time.sleep(0.1)
+                                        break
+                                    else:
+                                        send_doubleinit_flag(sock)
+                                        time.sleep(0.1)
+                                break
+                            else:
+                                send_init_flag(sock)
+                                time.sleep(0.1)
+                        # 4) close and exit
+                        sock.close()
+                        break
+
+                    except (ConnectionRefusedError, socket.timeout) as e:
+                        print(f"[CLIENT] Connection failed ({type(e).__name__}: {e}), retrying in 1s...")
                         try:
-                            msg = json.loads(line.decode("utf-8").strip())
-                            return msg.get("robot_init", None), rest
-                        except json.JSONDecodeError:
-                            return None, rest
-                    # 1) create socket and connect to server
-                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    sock.settimeout(SOCKET_TIMEOUT)
-                    sock.connect((SERVER_IP, TASK_PORT))
-                    print(f"[CLIENT] Connected to {SERVER_IP}:{TASK_PORT}")
+                            sock.close()
+                        except:
+                            pass
+                        time.sleep(1)
 
-                    # 2) send the first initFlag
-                    send_init_flag(sock)
-                    print("[CLIENT] Sent initFlag=1, waiting for robot to acknowledge...")
-
-                    # 3) loop: send initFlag periodically and wait for robot_init==1
-                    while True:
-                        flag, buffer = read_robot_init_flag(sock)
-                        if flag == 1:
-                            print("[CLIENT] Received robot_init=1, start second handshake.")
-                            send_doubleinit_flag(sock)
-                            print("[CLIENT] Sent doubleinitFlag=1, waiting for robot to acknowledge...")
-
-                            while True:
-                                flag, buffer = read_robot_init_flag(sock)
-                                if flag == 0:
-                                    print("[CLIENT] Got robot initFlag reset, start the teleoperation loop.")
-                                    send_clear_init_flag(sock)
-                                    time.sleep(0.1)
-                                    break
-                                else:
-                                    send_doubleinit_flag(sock)
-                                    time.sleep(0.1)
-                            break
-                        else:
-                            send_init_flag(sock)
-                            time.sleep(0.1)
-                    # 4) close and exit
-                    sock.close()
-                    break
-
-                except (ConnectionRefusedError, socket.timeout) as e:
-                    print(f"[CLIENT] Connection failed ({type(e).__name__}: {e}), retrying in 1s...")
-                    try:
-                        sock.close()
-                    except:
-                        pass
-                    time.sleep(1)
-
-                except Exception as e:
-                    print(f"[CLIENT] Unexpected error: {e}")
-                    try:
-                        sock.close()
-                    except:
-                        pass
+                    except Exception as e:
+                        print(f"[CLIENT] Unexpected error: {e}")
+                        try:
+                            sock.close()
+                        except:
+                            pass
 
 
-            log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
-            record_loop(
-                robot=robot,
-                events=events,
-                fps=cfg.dataset.fps,
-                teleop_action_processor=teleop_action_processor,
-                robot_action_processor=robot_action_processor,
-                robot_observation_processor=robot_observation_processor,
-                teleop=teleop,
-                policy=policy,
-                preprocessor=preprocessor,
-                postprocessor=postprocessor,
-                dataset=dataset,
-                control_time_s=cfg.dataset.episode_time_s,
-                single_task=cfg.dataset.single_task,
-                display_data=cfg.display_data,
-            )
-
-            # Execute a few seconds without recording to give time to manually reset the environment
-            # Skip reset for the last episode to be recorded
-            if not events["stop_recording"] and (
-                (recorded_episodes < cfg.dataset.num_episodes - 1) or events["rerecord_episode"]
-            ):
-                log_say("Reset the environment", cfg.play_sounds)
+                if telemetry is not None:
+                    telemetry.begin_episode(dataset.num_episodes)
+                log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
                 record_loop(
                     robot=robot,
                     events=events,
@@ -661,29 +666,71 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                     robot_action_processor=robot_action_processor,
                     robot_observation_processor=robot_observation_processor,
                     teleop=teleop,
-                    control_time_s=cfg.dataset.reset_time_s,
+                    policy=policy,
+                    preprocessor=preprocessor,
+                    postprocessor=postprocessor,
+                    dataset=dataset,
+                    telemetry=telemetry,
+                    control_time_s=cfg.dataset.episode_time_s,
                     single_task=cfg.dataset.single_task,
                     display_data=cfg.display_data,
                 )
 
-            if events["rerecord_episode"]:
-                log_say("Re-record episode", cfg.play_sounds)
-                events["rerecord_episode"] = False
-                events["exit_early"] = False
-                dataset.clear_episode_buffer()
-                continue
+                # Execute a few seconds without recording to give time to manually reset the environment
+                # Skip reset for the last episode to be recorded
+                if not events["stop_recording"] and (
+                    (recorded_episodes < cfg.dataset.num_episodes - 1) or events["rerecord_episode"]
+                ):
+                    if telemetry is not None:
+                        telemetry.phase("reset", "start")
+                    log_say("Reset the environment", cfg.play_sounds)
+                    record_loop(
+                        robot=robot,
+                        events=events,
+                        fps=cfg.dataset.fps,
+                        teleop_action_processor=teleop_action_processor,
+                        robot_action_processor=robot_action_processor,
+                        robot_observation_processor=robot_observation_processor,
+                        teleop=teleop,
+                        control_time_s=cfg.dataset.reset_time_s,
+                        single_task=cfg.dataset.single_task,
+                        display_data=cfg.display_data,
+                    )
 
-            dataset.save_episode()
-            recorded_episodes += 1
+                    if telemetry is not None:
+                        telemetry.phase("reset", "end")
 
-    log_say("Stop recording", cfg.play_sounds, blocking=True)
+                if events["rerecord_episode"]:
+                    log_say("Re-record episode", cfg.play_sounds)
+                    events["rerecord_episode"] = False
+                    events["exit_early"] = False
+                    dataset.clear_episode_buffer()
+                    if telemetry is not None:
+                        telemetry.discard_episode()
+                    continue
 
-    robot.disconnect()
-    if teleop is not None:
-        teleop.disconnect()
+                if telemetry is not None:
+                    telemetry.check_episode_buffer(dataset.episode_buffer)
+                dataset.save_episode()
+                if telemetry is not None:
+                    telemetry.episode_saved()
+                recorded_episodes += 1
 
-    if not is_headless() and listener is not None:
-        listener.stop()
+        log_say("Stop recording", cfg.play_sounds, blocking=True)
+
+        robot.disconnect()
+        if teleop is not None:
+            teleop.disconnect()
+
+        if not is_headless() and listener is not None:
+            listener.stop()
+
+    except BaseException as exc:
+        telemetry_error = exc
+        raise
+    finally:
+        if telemetry is not None:
+            telemetry.finish(error=telemetry_error)
 
     if cfg.dataset.push_to_hub:
         dataset.push_to_hub(tags=cfg.dataset.tags, private=cfg.dataset.private)

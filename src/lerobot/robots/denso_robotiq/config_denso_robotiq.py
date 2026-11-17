@@ -28,6 +28,8 @@ class DensoRobotiqConfig(RobotConfig):
     io_timeout_s: float = .2
     # Optional JSONL sidecar: local monotonic capture/send/read times + reference events.
     diagnostics_path: str | None = None
+    # Record full per-frame metadata beside the dataset; no device behavior changes.
+    record_telemetry: bool = False
 
     def __post_init__(self):
         super().__post_init__()
