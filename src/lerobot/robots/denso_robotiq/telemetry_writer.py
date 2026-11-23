@@ -60,6 +60,7 @@ class TelemetryWriter:
         self.closed = False
         self._attempt = None
         self._checked_size = None
+        self._camera_sessions = {}
         self._frames = self._saved_episodes = self._bytes = 0
         self._hash = hashlib.sha256()
         self.path.parent.mkdir(parents=True, exist_ok=False)
@@ -138,6 +139,16 @@ class TelemetryWriter:
         previous = self._attempt['last_observation_id']
         if previous is not None and observation_id <= previous:
             raise ValueError('Observation record reused across dataset frames')
+        # Deduplicate only at disk write, so warmup cannot consume the descriptor.
+        for camera, info in observation.get('camera_streams', {}).items():
+            session = info.get('stream_session_id') if info is not None else None
+            if session is not None and self._camera_sessions.get(camera) != session:
+                self._emit('camera_stream', camera=camera, stream_info=info)
+                self._camera_sessions[camera] = session
+        if 'camera_streams' in observation:
+            telemetry = {**telemetry, 'observation': {
+                k: v for k, v in observation.items() if k != 'camera_streams'
+            }}
         self._emit('frame', **fields, frame_index=frame_index,
                    dataset_timestamp_s=episode_buffer['timestamp'][-1],
                    telemetry=telemetry, dataset_action=dataset_action, sent_action=sent_action)

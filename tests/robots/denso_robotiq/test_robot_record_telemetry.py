@@ -293,7 +293,7 @@ class RobotRecordTests(unittest.TestCase):
         self.assertLessEqual(start, end)
         self.assertLessEqual(end, r['read_end_ns'])
         self.assertEqual(set(r), {'observation_id', 'read_start_ns', 'read_end_ns',
-                                 'transport', 'gripper', 'camera_read_intervals'})
+                                 'transport', 'gripper', 'camera_read_intervals', 'cameras', 'camera_streams'})
         self.assertEqual(json.loads(json.dumps(r)), r)
         self.assertEqual(r['transport']['raw_packet']['extra']['nested'][2]['integer'], 2**60+1)
 

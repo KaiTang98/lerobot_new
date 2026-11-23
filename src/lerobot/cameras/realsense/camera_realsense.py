@@ -17,7 +17,11 @@ Provides the RealSenseCamera class for capturing frames from Intel RealSense cam
 """
 
 import logging
+import math
 import time
+import uuid
+from copy import deepcopy
+from importlib.metadata import version
 from threading import Event, Lock, Thread
 from typing import Any
 
@@ -164,6 +168,9 @@ class RealSenseCamera(Camera):
         self.latest_frame: NDArray[Any] | None = None
         self.latest_depth_frame: NDArray[Any] | None = None
         self.new_frame_event: Event = Event()
+        self._latest_frame_metadata: dict[str, Any] | None = None
+        self._stream_session_id: str | None = None
+        self._stream_info: dict[str, Any] = {}
 
         self.rotation: int | None = get_cv2_rotation(config.rotation)
 
@@ -210,6 +217,24 @@ class RealSenseCamera(Camera):
             ) from e
 
         self._configure_capture_settings()
+        self._reset_frame_cache()
+        self._stream_session_id = uuid.uuid4().hex
+        try:
+            sdk_version = version("pyrealsense2")
+        except Exception:
+            sdk_version = None
+        self._stream_info = {
+            "stream_session_id": self._stream_session_id,
+            "serial_number": self.serial_number,
+            "stream": "color",
+            "width": self.capture_width,
+            "height": self.capture_height,
+            "fps": self.fps,
+            "color_mode": str(self.color_mode),
+            "sdk_version": sdk_version,
+            "host_clock": "Ubuntu monotonic_ns",
+            "host_receive_boundary": "pipeline.try_wait_for_frames return",
+        }
 
         # Align depth to color (if enabled) so downstream consumers can assume
         # depth and RGB are in the same pixel coordinate frame.
@@ -494,6 +519,10 @@ class RealSenseCamera(Camera):
             ValueError: If an invalid `color_mode` is requested.
         """
 
+        return self._read_with_metadata(color_mode=color_mode, timeout_ms=timeout_ms)[0]
+
+    def _read_with_metadata(self, color_mode=None, timeout_ms=200):
+        """Read one frame; metadata describes RGB, including when depth is enabled."""
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
@@ -503,6 +532,7 @@ class RealSenseCamera(Camera):
             raise RuntimeError(f"{self}: rs_pipeline must be initialized before use.")
 
         ret, frames = self.rs_pipeline.try_wait_for_frames(timeout_ms=timeout_ms)
+        host_receive_ns = time.monotonic_ns()
 
         if not ret or frames is None:
             raise RuntimeError(f"{self} read failed (status={ret}).")
@@ -515,6 +545,7 @@ class RealSenseCamera(Camera):
             frames = self._align_to_color.process(frames)
 
         color_frame = frames.get_color_frame()
+        metadata = self._color_frame_metadata(color_frame, host_receive_ns)
         color_image_raw = np.asanyarray(color_frame.get_data())
         color_image_processed = self._postprocess_image(color_image_raw, color_mode)
 
@@ -530,12 +561,57 @@ class RealSenseCamera(Camera):
             logger.debug(f"{self} read (color+depth) took: {read_duration_ms:.1f}ms")
 
             # Return both color and depth in a dict to keep backward compatibility for color-only users.
-            return {"color": color_image_processed, "depth": depth_processed}
+            return {"color": color_image_processed, "depth": depth_processed}, metadata
 
         read_duration_ms = (time.perf_counter() - start_time) * 1e3
         logger.debug(f"{self} read took: {read_duration_ms:.1f}ms")
 
-        return color_image_processed
+        return color_image_processed, metadata
+
+    def _color_frame_metadata(self, frame, host_receive_ns):
+        """Read from this exact SDK frame; unavailable metadata never rejects its image."""
+        errors = {}
+
+        def query(name, getter):
+            try:
+                value = getter()
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError("Non-finite metadata")
+                return value
+            except Exception as exc:
+                errors[name] = f"{type(exc).__name__}: {exc}"
+                return None
+
+        result = {
+            "stream_session_id": self._stream_session_id,
+            "frame_number": query("frame_number", lambda: int(frame.get_frame_number())),
+            "camera_timestamp_ms": query("camera_timestamp_ms", lambda: float(frame.get_timestamp())),
+            "timestamp_domain": query(
+                "timestamp_domain", lambda: str(frame.get_frame_timestamp_domain()).rsplit(".", 1)[-1]
+            ),
+            "host_receive_ns": host_receive_ns,
+            "stream_info": self._stream_info,
+            "metadata_support": {},
+            "metadata_errors": errors,
+        }
+        for name in ("sensor_timestamp", "actual_exposure"):
+            option = getattr(rs.frame_metadata_value, name, None)
+            supported = query(name + "_supported", lambda: bool(
+                option is not None and frame.supports_frame_metadata(option)
+            ))
+            result["metadata_support"][name] = supported
+            result[name + "_us"] = query(name, lambda: int(frame.get_frame_metadata(option))) if supported else None
+        return result
+
+    def _reset_frame_cache(self):
+        """Discard the previous stream's image and metadata together."""
+        with self.frame_lock:
+            self.latest_frame = None
+            self.latest_depth_frame = None
+            self._latest_frame_metadata = None
+            self.new_frame_event.clear()
+        self._stream_session_id = None
+        self._stream_info = {}
 
     def _postprocess_image(
         self, image: NDArray[Any], color_mode: ColorMode | None = None, depth_frame: bool = False
@@ -612,7 +688,7 @@ class RealSenseCamera(Camera):
 
         while not self.stop_event.is_set():
             try:
-                frame = self.read(timeout_ms=500)
+                frame, metadata = self._read_with_metadata(timeout_ms=500)
 
                 # For async_read compatibility, store only the color image, but also
                 # keep depth in a separate buffer when available.
@@ -625,6 +701,7 @@ class RealSenseCamera(Camera):
 
                 with self.frame_lock:
                     self.latest_frame = color_image
+                    self._latest_frame_metadata = metadata
                     if depth_image is not None:
                         self.latest_depth_frame = depth_image
                 self.new_frame_event.set()
@@ -679,33 +756,45 @@ class RealSenseCamera(Camera):
             TimeoutError: If no frame data becomes available within the specified timeout.
             RuntimeError: If the background thread died unexpectedly or another error occurs.
         """
+        return self.async_read_with_metadata(timeout_ms=timeout_ms)[0]
+
+    def async_read_with_metadata(self, timeout_ms: float = 200):
+        """Return the latest RGB image and its matching metadata in one locked lookup.
+
+        Existing images are returned immediately, even if repeated or old. Timeout
+        applies only to obtaining the first image. Age starts at SDK read return,
+        not at exposure. Metadata is copied; the image retains its SDK buffer owner
+        through get_data()'s keep-alive binding and must not be modified in place.
+        """
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         if self.thread is None or not self.thread.is_alive():
             self._start_read_thread()
 
-        # Fast path: return the most recent frame immediately if available.
         with self.frame_lock:
-            frame = self.latest_frame
-        if frame is not None:
-            return frame
-
-        # First-frame fallback: wait up to timeout for the background thread to populate.
-        if not self.new_frame_event.wait(timeout=timeout_ms / 1000.0):
-            thread_alive = self.thread is not None and self.thread.is_alive()
-            raise TimeoutError(
-                f"Timed out waiting for first frame from camera {self} after {timeout_ms} ms. "
-                f"Read thread alive: {thread_alive}."
-            )
-
-        with self.frame_lock:
-            frame = self.latest_frame
-
+            frame, metadata = self.latest_frame, self._latest_frame_metadata
+            host_read_ns = time.monotonic_ns()
         if frame is None:
-            raise RuntimeError(f"Internal error: Event set but no frame available for {self}.")
+            if not self.new_frame_event.wait(timeout=timeout_ms / 1000.0):
+                thread_alive = self.thread is not None and self.thread.is_alive()
+                raise TimeoutError(
+                    f"Timed out waiting for first frame from camera {self} after {timeout_ms} ms. "
+                    f"Read thread alive: {thread_alive}."
+                )
+            with self.frame_lock:
+                frame, metadata = self.latest_frame, self._latest_frame_metadata
+                host_read_ns = time.monotonic_ns()
+            if frame is None:
+                raise RuntimeError(f"Internal error: Event set but no frame available for {self}.")
 
-        return frame
+        result = deepcopy(metadata) if metadata is not None else {}
+        result["host_read_ns"] = host_read_ns
+        received_ns = result.get("host_receive_ns")
+        result["host_frame_age_ms"] = (
+            (host_read_ns - received_ns) / 1_000_000 if received_ns is not None else None
+        )
+        return frame, result
 
     def async_read_both(self, timeout_ms: float = 200) -> dict[str, NDArray[Any]]:
         """Asynchronously read the latest color and (optionally) depth frames.
@@ -786,4 +875,5 @@ class RealSenseCamera(Camera):
             self.rs_pipeline = None
             self.rs_profile = None
 
+        self._reset_frame_cache()
         logger.info(f"{self} disconnected.")

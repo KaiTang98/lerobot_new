@@ -118,12 +118,31 @@ class DensoRobotiq(Robot):
                'gripper_object_status':float(grip['object_status']),
                'gripper_feedback_age_s':grip_age}
         camera_read_intervals = {}
+        camera_metadata, camera_streams = {}, {}
         for key,cam in self.cameras.items():
             t0 = time.monotonic_ns()
-            obs[key] = cam.async_read()
+            paired_read = getattr(cam, 'async_read_with_metadata', None)
+            if callable(paired_read):
+                obs[key], metadata = paired_read()
+            else:
+                obs[key], metadata = cam.async_read(), None
             camera_read_intervals[key] = [t0,time.monotonic_ns()]
             if obs[key] is None:
                 raise RuntimeError(f'Camera {key} returned no image')
+            if metadata is not None:
+                metadata = deepcopy(metadata)
+                stream_info = metadata.pop('stream_info', None)
+                session, number = metadata.get('stream_session_id'), metadata.get('frame_number')
+                previous = self._last_camera_frames.get(key)
+                identity = (session, number) if session is not None and number is not None else None
+                metadata['repeated_frame'] = (
+                    identity == previous
+                    if identity is not None and previous is not None and previous[0] == session else None
+                )
+                self._last_camera_frames[key] = identity
+                if stream_info is not None:
+                    camera_streams[key] = stream_info
+            camera_metadata[key] = metadata
         observation_end_ns = time.monotonic_ns()
         self._event({'event':'observation','local_ns':observation_end_ns,
                      'state_receive_ns':received_ns,'state_sequence':seq,
@@ -143,6 +162,8 @@ class DensoRobotiq(Robot):
                 'written_revision': written,
             },
             'camera_read_intervals': camera_read_intervals,
+            'cameras': camera_metadata,
+            'camera_streams': camera_streams,
         }
         return obs
 
@@ -195,6 +216,7 @@ class DensoRobotiq(Robot):
 
     def _reset_record_telemetry(self):
         self._observation_sequence = 0
+        self._last_camera_frames = {}
         self._last_observation_record = None
         self._last_action_record = None
 
@@ -207,7 +229,9 @@ class DensoRobotiq(Robot):
         inspect tcp_sent/gripper_enqueued/error, never treat it as an RT ACK.
         Times are Ubuntu monotonic nanoseconds (ages in seconds); the raw packet
         retains its original Windows wall-clock timestamp. Camera intervals are
-        API read times, not exposure times. No images or device times are invented.
+        API read times, not exposure times. Paired camera metadata retains its
+        original device clock domain; host frame age starts at SDK read return.
+        The writer saves camera stream descriptions once per recording session.
         Only the latest pair is retained, and cleanup clears it.
         """
         return deepcopy({
