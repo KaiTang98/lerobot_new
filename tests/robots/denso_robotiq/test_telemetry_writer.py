@@ -15,12 +15,14 @@ writer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(writer)
 
 
-def record(i=1):
+def record(i=1, observation_ns=None):
     raw = {'r_state_A': list(range(25)), 'r_state_B': list(range(-25, 0)),
            'r_action_A': list(range(24)), 'r_action_B': list(range(-24, 0)),
            'timestamp': 1794830000.125, 'unknown': {'nested': [True, None, 2**60+3]}}
     return {'schema_version': 1,
-            'observation': {'observation_id': i, 'transport': {'raw_packet': raw,
+            'observation': {'observation_id': i,
+                'read_end_ns': 2**60+i*33_333_333 if observation_ns is None else observation_ns,
+                'transport': {'raw_packet': raw,
                 'received_ns': 2**60+i, 'sequence': 1, 'age_s': .01,
                 'telemetry': {'telemetry_valid': False, 'telemetry_error': 'optional absent'}}},
             'action': {'observation_id': i, 'sequence': i, 'action': {'x': 1},
@@ -122,6 +124,124 @@ class TelemetryWriterTests(unittest.TestCase):
         for i in range(3): self.frame(w, i)
         self.save(w, 3); w.finish()
         self.assertEqual(len([r for r in read_complete(w.path) if r['event']=='frame']), 3)
+
+    def test_time_contract_describes_existing_boundaries(self):
+        w = self.new(); w.finish()
+        contract = read_complete(w.path)[0]['time_contract']
+        self.assertEqual(contract['version'], 1)
+        self.assertEqual(contract['clock'], 'Ubuntu time.monotonic_ns')
+        self.assertIn('telemetry.observation.read_end_ns', contract['observation_time_ns'])
+        self.assertIn('episode_time_origin', contract['episode_origin_ns'])
+        self.assertIn('Nominal', contract['dataset_timestamp_s'])
+        self.assertIn('not wire transmission', contract['send_start_ns/send_end_ns'])
+
+    def test_observation_times_keep_integer_precision_and_real_intervals(self):
+        w = self.new(); w.begin_episode(0)
+        origin = 2**60+7
+        offsets = [0, 33_333_333, 75_000_000, 75_000_001]
+        for i, offset in enumerate(offsets):
+            original = record(i+1, origin+offset)
+            expected = deepcopy(original)
+            self.frame(w, i, telemetry=original)
+            self.assertEqual(original, expected)
+        self.save(w, len(offsets)); w.finish()
+        parsed = read_complete(w.path)
+        origins = [r for r in parsed if r['event']=='episode_time_origin']
+        frames = [r for r in parsed if r['event']=='frame']
+        self.assertEqual(len(origins), 1)
+        self.assertEqual(origins[0]['episode_origin_ns'], origin)
+        self.assertEqual(origins[0]['observation_id'], 1)
+        self.assertLess(parsed.index(origins[0]), parsed.index(frames[0]))
+        for i, (row, offset) in enumerate(zip(frames, offsets)):
+            self.assertIsInstance(row['observation_time_ns'], int)
+            self.assertEqual(row['observation_time_ns'], origin+offset)
+            self.assertEqual(row['observation_time_s'], offset/1e9)
+            self.assertEqual(row['dataset_timestamp_s'], i/30)
+            self.assertEqual(row['episode_attempt_id'], origins[0]['episode_attempt_id'])
+        self.assertNotEqual(frames[-1]['observation_time_s'], frames[-1]['dataset_timestamp_s'])
+
+    def test_writer_delay_never_changes_observation_time(self):
+        w = self.new(); w.begin_episode(0)
+        with patch.object(writer.time, 'monotonic_ns', return_value=2**61):
+            self.frame(w, telemetry=record(1, 2**60))
+        with patch.object(writer.time, 'monotonic_ns', return_value=2**61+10_000_000_000):
+            self.frame(w, 1, telemetry=record(2, 2**60+40_000_000))
+        self.save(w, 2); w.finish()
+        frames = [r for r in read_complete(w.path) if r['event']=='frame']
+        self.assertEqual([r['recorded_ns'] for r in frames], [2**61, 2**61+10_000_000_000])
+        self.assertEqual([r['observation_time_s'] for r in frames], [0., .04])
+
+    def test_discard_and_next_episode_each_start_at_first_recorded_observation(self):
+        w = self.new(); w.phase('warmup', 'start'); w.phase('warmup', 'end')
+        for attempt, (ep, origin) in enumerate([(0, 100), (0, 200), (1, 500)]):
+            w.begin_episode(ep)
+            self.frame(w, ep=ep, telemetry=record(10+attempt, origin))
+            if attempt == 0:
+                w.discard_episode()
+            else:
+                self.save(w, ep=ep)
+        w.finish()
+        parsed = read_complete(w.path)
+        origins = [r for r in parsed if r['event']=='episode_time_origin']
+        frames = [r for r in parsed if r['event']=='frame']
+        self.assertEqual([r['episode_origin_ns'] for r in origins], [100, 200, 500])
+        self.assertEqual([r['episode_index'] for r in origins], [0, 0, 1])
+        self.assertEqual(len({r['episode_attempt_id'] for r in origins}), 3)
+        self.assertEqual([r['observation_time_s'] for r in frames], [0., 0., 0.])
+        self.assertEqual([r['frame_index'] for r in frames], [0, 0, 0])
+
+    def test_resumed_run_has_its_own_episode_origin_and_preserves_old_log(self):
+        first = self.new(); first.begin_episode(6)
+        self.frame(first, ep=6, telemetry=record(1, 1000))
+        self.save(first, ep=6); first.finish()
+        old = first.path.read_bytes()
+        resumed = self.new(); resumed.begin_episode(7)
+        self.frame(resumed, ep=7, telemetry=record(1, 9000))
+        self.save(resumed, ep=7); resumed.finish()
+        parsed = read_complete(resumed.path)
+        origin = next(r for r in parsed if r['event']=='episode_time_origin')
+        frame = next(r for r in parsed if r['event']=='frame')
+        self.assertEqual((origin['episode_index'], origin['episode_origin_ns']), (7, 9000))
+        self.assertEqual(frame['observation_time_s'], 0.)
+        self.assertEqual(first.path.read_bytes(), old)
+
+    def test_empty_attempt_and_phase_events_do_not_claim_a_time_origin(self):
+        w = self.new(); w.phase('warmup', 'start'); w.phase('warmup', 'end')
+        w.begin_episode(0); w.discard_episode(); w.finish()
+        self.assertFalse(any(r['event']=='episode_time_origin' for r in read_complete(w.path)))
+
+    def test_missing_or_invalid_observation_time_is_only_a_recording_failure(self):
+        for value in [None, True, -1, 1.5, '1000', float('nan'), 'missing']:
+            with self.subTest(value=value):
+                w = self.new(); w.begin_episode(0)
+                telemetry = record()
+                if value == 'missing':
+                    del telemetry['observation']['read_end_ns']
+                else:
+                    telemetry['observation']['read_end_ns'] = value
+                with self.assertLogs(level='ERROR'):
+                    self.frame(w, telemetry=telemetry)
+                self.assertFalse(w.enabled)
+                with self.assertRaises(writer.TelemetryRecordingError): w.finish()
+                self.assertFalse(w.path.with_name('completion.json').exists())
+                self.assertFalse(any(r['event']=='episode_time_origin' for r in rows(w.path)))
+
+    def test_backwards_time_latches_recording_failure_without_a_second_frame(self):
+        w = self.new(); w.begin_episode(0)
+        self.frame(w, telemetry=record(1, 1000))
+        self.frame(w, 1, telemetry=record(2, 2000))
+        with self.assertLogs(level='ERROR'):
+            self.frame(w, 2, telemetry=record(3, 1500))
+        self.assertIn('moved backwards', w.failure)
+        with self.assertRaises(writer.TelemetryRecordingError): w.finish()
+        self.assertEqual(sum(r['event']=='frame' for r in rows(w.path)), 2)
+
+    def test_distinct_observations_may_share_clock_resolution(self):
+        w = self.new(); w.begin_episode(0)
+        for i in range(2): self.frame(w, i, telemetry=record(i+1, 1000))
+        self.save(w, 2); w.finish()
+        frames = [r for r in read_complete(w.path) if r['event']=='frame']
+        self.assertEqual([r['observation_time_s'] for r in frames], [0., 0.])
 
     def test_rerecord_keeps_discarded_attempt_separate(self):
         w = self.new(); w.begin_episode(0); self.frame(w); w.discard_episode()

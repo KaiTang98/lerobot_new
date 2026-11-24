@@ -203,9 +203,30 @@ class RecorderIntegrationTests(unittest.TestCase):
         self.count+=1
         return environment(self.root/str(self.count), **kwargs)
 
+    def assert_observation_clock(self, data):
+        origins = {r['episode_attempt_id']: r for r in data if r['event']=='episode_time_origin'}
+        groups = {}
+        for row in data:
+            if row['event'] != 'frame': continue
+            attempt = row['episode_attempt_id']
+            groups.setdefault(attempt, []).append(row)
+            origin = origins[attempt]
+            obs_time = row['telemetry']['observation']['read_end_ns']
+            self.assertEqual(row['observation_time_ns'], obs_time)
+            self.assertEqual(row['observation_time_s'], (obs_time-origin['episode_origin_ns'])/1e9)
+            self.assertEqual(row['episode_index'], origin['episode_index'])
+        self.assertEqual(set(origins), set(groups))
+        self.assertEqual(len(origins), sum(r['event']=='episode_time_origin' for r in data))
+        for attempt, frames in groups.items():
+            self.assertEqual(frames[0]['observation_time_s'], 0.)
+            self.assertEqual(origins[attempt]['observation_id'],
+                             frames[0]['telemetry']['observation']['observation_id'])
+            self.assertLess(data.index(origins[attempt]), data.index(frames[0]))
+
     def test_complete_run_frame_labels_and_actual_actions(self):
         f=self.fixture(episodes=2); invoke(f)
         data=file_tests.read_complete(f.writers[0].path)
+        self.assert_observation_clock(data)
         frames=[r for r in data if r['event']=='frame']
         self.assertEqual(len(frames),sum(b['size'] for b in f.dataset.saved))
         self.assertEqual(f.getter_calls,len(frames))
@@ -224,6 +245,7 @@ class RecorderIntegrationTests(unittest.TestCase):
     def test_rerecord_same_episode_uses_different_attempt(self):
         f=self.fixture(scenario='rerecord'); invoke(f)
         data=file_tests.read_complete(f.writers[0].path)
+        self.assert_observation_clock(data)
         starts=[r for r in data if r['event']=='episode_start']
         self.assertEqual([r['episode_index'] for r in starts],[0,0])
         self.assertNotEqual(starts[0]['episode_attempt_id'],starts[1]['episode_attempt_id'])
@@ -234,6 +256,7 @@ class RecorderIntegrationTests(unittest.TestCase):
     def test_early_stop_saves_only_actual_partial_episode(self):
         f=self.fixture(scenario='early',episodes=3); invoke(f)
         data=file_tests.read_complete(f.writers[0].path)
+        self.assert_observation_clock(data)
         self.assertEqual(len(f.dataset.saved),1)
         self.assertEqual(f.dataset.saved[0]['size'],1)
         self.assertEqual(sum(r['event']=='frame' for r in data),1)
@@ -241,6 +264,7 @@ class RecorderIntegrationTests(unittest.TestCase):
     def test_resume_uses_real_episode_index_not_zero(self):
         f=self.fixture(scenario='resume'); invoke(f)
         data=file_tests.read_complete(f.writers[0].path)
+        self.assert_observation_clock(data)
         self.assertEqual({r['episode_index'] for r in data if r['event']=='frame'}, {7})
 
     def test_disabled_creates_no_files_and_calls_no_getter(self):
@@ -282,7 +306,9 @@ class RecorderIntegrationTests(unittest.TestCase):
                 self.assertFalse(f.writers[0].path.with_name('completion.json').exists())
                 if scenario in ('save_error','add_error'):
                     self.assertFalse(any(r['event']=='episode_saved' for r in data))
-                if scenario=='add_error': self.assertFalse(any(r['event']=='frame' for r in data))
+                if scenario=='add_error':
+                    self.assertFalse(any(r['event']=='frame' for r in data))
+                    self.assertFalse(any(r['event']=='episode_time_origin' for r in data))
 
     def test_no_new_control_commands_or_main_label_changes_against_baseline(self):
         if BASELINE is None: self.skipTest('Use --baseline-source for old/new recorder comparison')

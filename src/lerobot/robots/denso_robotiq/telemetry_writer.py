@@ -68,6 +68,21 @@ class TelemetryWriter:
         try:
             self._emit('run_start', dataset_root=str(Path(dataset_root).resolve()),
                        repo_id=repo_id, fps=fps, source_record_schema=1,
+                       time_contract={
+                           'version': 1,
+                           'clock': 'Ubuntu time.monotonic_ns',
+                           'observation_time_ns': 'telemetry.observation.read_end_ns: raw observation '
+                                                  'assembly complete, before preprocessing/inference',
+                           'episode_origin_ns': 'First recorded observation in this attempt; '
+                                                'stored once in episode_time_origin',
+                           'observation_time_s': '(observation_time_ns - episode_origin_ns) / 1e9',
+                           'dataset_timestamp_s': 'Nominal dataset/video time, normally frame_index / fps',
+                           'recorded_ns': 'Log serialization time, not observation time',
+                           'send_start_ns/send_end_ns': 'send_action processing interval, including '
+                                                       'validation, TCP send and gripper enqueue; '
+                                                       'not wire transmission or controller execution',
+                           'action._captured_ns': 'Quest mapping time, not device sampling time',
+                       },
                        time_note='Local ns: Ubuntu monotonic. Raw Windows timestamp: wall seconds. '
                                  'Read/send API times are not device sampling times or execution ACKs.')
             self._file.flush()  # Detect initial write failures before device connection.
@@ -117,7 +132,8 @@ class TelemetryWriter:
         if self._attempt is not None:
             raise ValueError('Previous recording attempt was not saved/discarded')
         self._attempt = dict(id=uuid.uuid4().hex, index=_index(episode_index),
-                             frames=0, last_observation_id=None)
+                             frames=0, last_observation_id=None,
+                             origin_ns=None, last_observation_time_ns=None)
         self._checked_size = None
         self._emit('episode_start', **self._attempt_fields())
 
@@ -139,6 +155,15 @@ class TelemetryWriter:
         previous = self._attempt['last_observation_id']
         if previous is not None and observation_id <= previous:
             raise ValueError('Observation record reused across dataset frames')
+        observation_time_ns = _index(observation['read_end_ns'])
+        previous_time_ns = self._attempt['last_observation_time_ns']
+        if previous_time_ns is not None and observation_time_ns < previous_time_ns:
+            raise ValueError('Observation time moved backwards within an episode attempt')
+        origin_ns = self._attempt['origin_ns']
+        if origin_ns is None:
+            origin_ns = observation_time_ns
+            self._emit('episode_time_origin', **fields, episode_origin_ns=origin_ns,
+                       observation_id=observation_id)
         # Deduplicate only at disk write, so warmup cannot consume the descriptor.
         for camera, info in observation.get('camera_streams', {}).items():
             session = info.get('stream_session_id') if info is not None else None
@@ -151,9 +176,13 @@ class TelemetryWriter:
             }}
         self._emit('frame', **fields, frame_index=frame_index,
                    dataset_timestamp_s=episode_buffer['timestamp'][-1],
+                   observation_time_ns=observation_time_ns,
+                   observation_time_s=(observation_time_ns-origin_ns)/1e9,
                    telemetry=telemetry, dataset_action=dataset_action, sent_action=sent_action)
         self._attempt['frames'] = size
         self._attempt['last_observation_id'] = observation_id
+        self._attempt['origin_ns'] = origin_ns
+        self._attempt['last_observation_time_ns'] = observation_time_ns
         self._frames += 1
 
     @_record_only
