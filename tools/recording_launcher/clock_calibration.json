@@ -1,0 +1,8 @@
+{
+  "schema": "clock_recording.v1",
+  "enabled": true,
+  "bind": "169.254.55.222",
+  "peer": "169.254.55.221",
+  "port": 33684,
+  "connect_timeout_s": 30
+}
