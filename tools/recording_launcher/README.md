@@ -1,81 +1,114 @@
-# Optional per-recording clock calibration
+# Fixed-box batch recording
 
-This directory keeps the reviewed source of the two external collection
-launchers under Git. The actual deployment is:
+Reviewed source for the deployed launchers in:
+`/home/ktang/ws/data/261127_1503_FixedBox`.
+Do not execute the template source directory directly. The deployment contains
+its own YAML, clock config and audio cues. Keep the two Python copies identical.
 
-`/home/ktang/ws/data/261117_1702_TelemetryCheck`
+## Record a batch
 
-Run the deployment copy, which has the existing YAML, shell entry point and
-audio files. Do not run this source copy directly. Keep the two `.py` files
-identical when deploying; a deployment manifest records SHA256 and backups.
-The YAML and shell entry point are unchanged.
-
-## Normal collection (no clock helper)
-
-```bash
-bash /home/ktang/ws/data/261117_1702_TelemetryCheck/start_record.sh
-```
-
-## Collection with clock calibration
-
-First run `Start-ClockResponder.ps1` from the reviewed Windows deployment of
-`tools/clock_calibration`. It uses a separate terminal and does not start the
-robot server. Its Python modules must match the Ubuntu tool version.
-
-Then, in Ubuntu's ordinary interactive terminal:
+Start the existing Windows unified `tools/collection_launcher/start_server.py`
+entry normally. No separate clock command is required. In Ubuntu:
 
 ```bash
 conda activate lerobot_new
-bash /home/ktang/ws/data/261117_1702_TelemetryCheck/start_record.sh --clock-config /home/ktang/ws/data/261117_1702_TelemetryCheck/clock_calibration.json
+bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh --episodes 5
 ```
 
-This command starts the user's normal hardware recording. The independent
-clock peer is checked before opening devices. Follow the existing warmup and
-recording cues; no extra calibration pause is inserted into the control loop.
-Keep the Windows clock helper running until the launcher finishes.
+Each invocation creates a unique `runs/<HK timestamp>_<id>` folder. Its one
+LeRobot dataset contains episode 0 through 4. Devices remain connected for the
+native loop and disconnect at batch end; this is not a shell retry loop.
 
-This first version accepts one episode of at most 60 seconds and requires
-`record_telemetry=true`. To repeat, start a new invocation/run. Re-recording an
-episode inside the same invocation is preserved but receives no new calibration.
-The original four-dimensional action and observation/telemetry source are not
-changed. A clock-quality failure does not interrupt an active device loop.
-
-Configuration values are copied to each run, together with source snapshots.
-`RUN_DIR/clock_calibration/alignment_summary.json` should report `status=ok` and
-`mapped_saved_frames == saved_frames`. Inspect the separate calibration quality
-and raw timestamps too; `result.json: completed` alone only means recording
-completed. Real robot/camera accuracy remains a separate validation.
-
-## No-hardware checks
+`--episodes` accepts 1..50, overriding YAML `num_episodes`. Omitting it uses the
+YAML (currently 1). For multiple episodes, a configured reset of zero defaults
+to 30 seconds unless explicitly overridden. To choose another duration:
 
 ```bash
-/home/ktang/anaconda3/envs/lerobot_new/bin/python -B -m unittest discover -s /home/ktang/ws/lerobot_new/tools/clock_calibration/tests -v
-bash /home/ktang/ws/data/261117_1702_TelemetryCheck/start_record.sh --clock-config /home/ktang/ws/data/261117_1702_TelemetryCheck/clock_calibration.json --check
+bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh --episodes 5 --reset-time-s 45
 ```
 
-`--check` parses and snapshots but does not construct/open devices or start the
-clock worker. The tests substitute fake device modules and audit-deny real
-network, subprocess and native-library access.
+The effective configuration and requested overrides are saved before devices
+open. Each episode remains at most 60 seconds with clock calibration enabled.
+Multi-episode reset must be 5..600 seconds. Nominal recording plus reset must
+not exceed three hours; the metadata worker has a four-hour total limit.
 
-## Review and rollback
+## Keyboard controls and spoken phases
 
-Review `tools/clock_calibration` and this directory together before committing;
-do not include the unrelated `external/mesh_gat` modification. The deployed data
-folder is outside Git, so its copies are backed up separately. Use the task's
-hash-checked restore tool if undoing the integration. Omitting `--clock-config`
-is enough to stop using calibration without restoring any source or settings.
+These are the existing LeRobot bindings, not new robot controls:
 
-## Fixed-box short command (2026-11-27)
+| Key | While recording | While resetting |
+|---|---|---|
+| Right arrow | Finish this attempt early; reset follows if another episode is needed | Finish reset early, then save/encode and proceed |
+| Left arrow | Discard this unsaved attempt and re-record the same episode index | Discard the preceding unsaved attempt and re-record it |
+| Esc | End the batch; normal completion saves the current attempt | End the batch; normal completion saves the preceding attempt |
+| Up / Down | No binding | No binding |
 
-`start_fixed_box.sh` is the versioned source for the deployed
-`/home/ktang/ws/data/261127_1503_FixedBox/start_record.sh`. Deploy it beside
-`start_record.py`, `record_feedback.py`, `collect_fixed_box.yaml`,
-`clock_calibration.json` and `sounds/`. Do not execute this template directory.
+Do not use keys during encoding to try to undo an already saved episode: the
+listener remains active and may carry the key flag into the next loop. Keys
+control recording phases, not robot stopping. X/Y remain the Quest teleoperation
+enable/end controls; Y does not advance the reset timer. End teleoperation with
+Y before waiting or handling objects as required by the existing procedure.
 
-Run `bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh`. The shell
-passes the two same-directory configuration paths by default and forwards
-additional arguments afterward, including `--check` and explicit overrides.
-Each invocation still creates a dated run and obtains a fresh calibration.
-Older data folders retain their previous explicit opt-in behavior.
-Use the Windows unified `tools/collection_launcher/start_server.py` entry;
-there is no separate clock command for ordinary recording.
+The existing native order is warmup, record, reset (unless finishing), save/
+encode, then the next recording. Reset remains live teleoperation and is not
+saved as demonstration frames. The multi-episode launcher defaults to 30 seconds
+of reset; Right arrow can finish it early. If reset is skipped too quickly, the
+next clock fit may have insufficient recent probes and is explicitly marked
+uncalibrated. No blocking calibration wait is inserted.
+
+The launcher now uses the original Linux speech mechanism, `spd-say`, instead
+of beep WAV files. It announces:
+
+- Warmup recording
+- Start recording episode N
+- Reset the environment
+- Re-record episode
+- Stop recording
+- Recording finished
+
+Speech is asynchronous during device operation, even for the original core's
+blocking Stop recording callback. Speech failures only warn in the console.
+After the normal device cleanup, the launcher reaps only its own speech clients.
+Existing beep files remain untouched but are no longer played by this launcher.
+
+Preview all six phrases without importing LeRobot or connecting any device:
+
+```bash
+bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh --test-sound
+```
+
+The preview checks command completion; the operator must confirm audibility on
+the Ubuntu sound output. No volume, output-device or speech-service configuration
+is changed by the launcher. `play_sounds: false` disables phase speech.
+
+Initial warmup and every inter-episode reset/encoding phase collect clock
+probes in a separate worker. Each actual recording start freezes a new causal
+model using the preceding five seconds; formal recording stops probes. Retry
+attempts also get separate models. Skipping reset too quickly may produce an
+uncalibrated attempt, which is explicitly marked instead of borrowing a model.
+
+At batch completion inspect `Result: completed` and `[CLOCK] Alignment: ok`.
+The alignment summary includes every attempt and its saved/discarded outcome.
+A completed recording alone does not certify alignment or successful task
+execution. Raw telemetry, camera metadata and source timestamps are preserved.
+
+## No-hardware check
+
+```bash
+bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh --episodes 5 --check
+```
+
+This only parses/snapshots settings; it does not construct devices or start
+clock networking. Test suites are in `tools/clock_calibration/tests` and
+`tools/recording_launcher/tests`. Real socket regression testing uses only
+owned localhost endpoints and synthetic telemetry, never hardware.
+
+## Maintenance and rollback
+
+`start_fixed_box.sh` supplies same-directory YAML and clock JSON defaults and
+forwards additional flags. Older data folders are not updated by this change.
+Review only these tools when committing; exclude unrelated mesh submodule,
+data, logs and credentials. The data-folder copies are outside project Git and
+are backed up separately. Use the deployment's hash-checked restore manifest,
+which refuses to overwrite later edits. No NTP, driver, robot server, DLL/RTA,
+Quest or LeRobot control-loop changes are needed.

@@ -1,11 +1,7 @@
 """Console filtering and phase cues, independent of robot/control code."""
-from pathlib import Path
 import subprocess
 import shutil
 import sys
-import time
-
-HERE = Path(__file__).resolve().parent
 
 
 class QuietTee:
@@ -36,22 +32,29 @@ class QuietTee:
 
 
 class PhaseFeedback:
+    """Speak the existing LeRobot phases without blocking an active device loop."""
     def __init__(self, enabled=True):
         self.enabled = enabled
         self.pending = []
-    def cue(self, name, wait=False):
+        self.reset_time_s = None
+
+    def speak(self, text, wait=False):
         self.reap()
         if not self.enabled:
             return
-        player = shutil.which('paplay')
-        wav = HERE / 'sounds' / (name + '.wav')
-        if not player or not wav.is_file():
-            raise RuntimeError('Audio cue unavailable; run start_record.sh --test-sound first')
-        process = subprocess.Popen([player, str(wav)], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE, text=True)
+        speaker = shutil.which('spd-say')
+        if not speaker:
+            raise RuntimeError('spd-say is unavailable; run start_record.sh --test-sound')
+        if len(self.pending) >= 8:
+            raise RuntimeError('Too many pending speech announcements')
+        # LeRobot uses spd-say on Linux. --wait keeps the child observable;
+        # Popen remains asynchronous unless an explicit audio-only test waits.
+        process = subprocess.Popen([speaker, '--wait', '-l', 'en', text],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.pending.append(process)
         if wait:
             self.reap(wait=True)
+
     def reap(self, wait=False):
         for p in self.pending[:]:
             if wait or p.poll() is not None:
@@ -59,41 +62,63 @@ class PhaseFeedback:
                     _, error = p.communicate(timeout=5)
                 except subprocess.TimeoutExpired:
                     p.kill(); p.communicate()
-                    raise RuntimeError('Audio playback timed out')
+                    self.pending.remove(p)
+                    raise RuntimeError('Speech playback timed out')
                 self.pending.remove(p)
                 if p.returncode:
-                    raise RuntimeError('Audio playback failed: ' + error.strip())
+                    raise RuntimeError('Speech playback failed: ' + error.strip())
+
     def log_say(self, text, play_sounds=True, blocking=False):
-        # Same signature as LeRobot's callback, replaced in this process only.
+        # Preserve the existing callback signature and clock/keyboard events.
+        # Even Stop recording occurs before disconnect: never wait here.
+        spoken = text
         if text.startswith('Warmup Record'):
-            print('\n========== 预热中：先不要按 X，等待双提示音 ==========\n', flush=True)
-            self.notify('warmup')
+            spoken = 'Warmup recording'
+            print('\n========== WARMUP RECORDING | Not saved ==========\n', flush=True)
+            print('Wait for Start recording before pressing X.', flush=True)
         elif text.startswith('Recording episode'):
-            print('\n========== ' + text + ' | 正式录制：现在可以按 X 开始 ==========\n', flush=True)
-            self.notify('start')
+            spoken = 'Start recording episode' + text[len('Recording episode'):]
+            print('\n========== ' + spoken + ' ==========\n', flush=True)
+            print('Right: end this episode | Left: discard and re-record | Esc: finish batch', flush=True)
+        elif text.startswith('Reset the environment'):
+            duration = '' if self.reset_time_s is None else ' (up to %g seconds)' % self.reset_time_s
+            print('\n========== RESET THE ENVIRONMENT' + duration + ' | Not saved ==========\n', flush=True)
+            print('Right: finish reset | Left: discard and re-record | Esc: finish batch', flush=True)
+            print('Reset remains LIVE TELEOPERATION. Y ends teleoperation, not the reset timer.', flush=True)
+            print('Allow time for clock calibration; saving/encoding follows reset.', flush=True)
+        elif text.startswith('Re-record episode'):
+            print('\n========== RE-RECORD EPISODE | Current attempt discarded ==========\n', flush=True)
         elif text.startswith('Stop recording'):
-            print('\n========== 数据已保存，正在断开设备 ==========\n', flush=True)
+            print('\n========== STOP RECORDING | Disconnecting devices ==========\n', flush=True)
         elif text.startswith('Exiting'):
-            print('\n========== 本条录制结束 ==========\n', flush=True)
+            spoken = 'Recording finished'
+            print('\n========== Recording batch finished ==========\n', flush=True)
         else:
-            print('[录制阶段] ' + text, flush=True)
-    def notify(self, name, wait=False):
+            print('[RECORDING PHASE] ' + text, flush=True)
+        if play_sounds and self.enabled:
+            self.notify(spoken)
+
+    def notify(self, text, wait=False):
         try:
-            self.cue(name, wait=wait)
+            self.speak(text, wait=wait)
         except Exception as exc:
-            print('[声音提示失败，请以终端提示为准] ' + str(exc), file=sys.stderr, flush=True)
+            print('[SPEECH WARNING] Use the terminal phase message: ' + str(exc),
+                  file=sys.stderr, flush=True)
+
     def test(self):
-        for name, label in [('warmup','一声低音：预热'), ('start','两声高音：正式录制开始'), ('saved','三声提示音：保存结束')]:
-            print(label, flush=True)
-            self.cue(name, wait=True)
-            time.sleep(.5)
-        print('音频播放命令完成；是否能听到取决于 Ubuntu 当前输出设备。', flush=True)
+        print('AUDIO PREVIEW ONLY: no robot, camera, gripper, Quest or clock connection.', flush=True)
+        for text in ('Warmup recording', 'Start recording episode 0', 'Reset the environment',
+                     'Re-record episode', 'Stop recording', 'Recording finished'):
+            print('[SPEECH PREVIEW] ' + text, flush=True)
+            self.speak(text, wait=True)
+        print('Preview completed. Confirm speech is audible on the selected Ubuntu output.', flush=True)
 
 
 def record_with_feedback(invoke, module, cfg, processors, clock_session=None):
     old_say = module.log_say
     old_loop = module.record_loop
     feedback = PhaseFeedback(cfg.play_sounds)
+    feedback.reset_time_s = getattr(getattr(cfg, 'dataset', None), 'reset_time_s', None)
     def clock_call(method, *args, **kwargs):
         try:
             return getattr(clock_session, method)(*args, **kwargs)
@@ -119,13 +144,12 @@ def record_with_feedback(invoke, module, cfg, processors, clock_session=None):
             if recording and clock_session is not None:
                 clock_call('end', call_id, failed=sys.exc_info()[0] is not None)
         if recording:
-            print('\n========== 本条采集已结束，正在保存/编码，请等待 ==========\n', flush=True)
+            print('\n========== Episode capture ended; reset may follow before save/encoding ==========\n', flush=True)
         return result
     module.log_say = feedback.log_say if clock_session is None else say
     module.record_loop = loop
     try:
         result = invoke(module, cfg, processors)
-        feedback.notify('saved', wait=True)
         return result
     finally:
         module.log_say = old_say
@@ -133,4 +157,4 @@ def record_with_feedback(invoke, module, cfg, processors, clock_session=None):
         try:
             feedback.reap(wait=True)
         except Exception as exc:
-            print('[声音提示失败] ' + str(exc), file=sys.stderr, flush=True)
+            print('[SPEECH WARNING] ' + str(exc), file=sys.stderr, flush=True)

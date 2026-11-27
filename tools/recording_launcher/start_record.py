@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import json
 import logging
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -111,6 +112,23 @@ class Tee:
         return False
 
 
+def apply_batch_options(cfg, episodes=None, reset_time_s=None):
+    """Apply launch-only overrides before snapshots or any device construction."""
+    count = cfg.dataset.num_episodes if episodes is None else episodes
+    reset = cfg.dataset.reset_time_s if reset_time_s is None else reset_time_s
+    if type(count) is not int or not 1 <= count <= 50:
+        raise ValueError('Episode count must be an integer from 1 to 50')
+    if type(reset) not in (int, float) or not math.isfinite(reset) or not 0 <= reset <= 600:
+        raise ValueError('Reset duration must be finite and between 0 and 600 seconds')
+    default_applied = count > 1 and reset == 0 and reset_time_s is None
+    if default_applied:
+        reset = 30.0
+    cfg.dataset.num_episodes = count
+    cfg.dataset.reset_time_s = reset
+    return dict(episodes=episodes, reset_time_s=reset_time_s,
+                multi_episode_reset_default_applied=default_applied)
+
+
 def invoke_record(module, cfg, processor_factory):
     """Use the exact snapshotted config; restore process-local hooks on exit."""
     original_robot = module.make_robot_from_config
@@ -150,6 +168,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=HERE / 'collect_red_basket.yaml')
     parser.add_argument('--clock-config', type=Path, help='Explicit opt-in clock calibration settings')
+    parser.add_argument('--episodes', type=int, help='Number of saved episodes in this batch (1..50)')
+    parser.add_argument('--reset-time-s', type=float,
+                        help='Live teleoperation reset interval between episodes (0..600 seconds)')
     parser.add_argument('--check', action='store_true', help='Parse/snapshot only; NO devices constructed or opened')
     parser.add_argument('--test-sound', action='store_true', help='Play phase cues only; no robot/camera imports')
     args = parser.parse_args()
@@ -171,6 +192,7 @@ def main():
     from lerobot.robots.denso_robotiq.quest_processor import make_processors
     # Parse the file first, before allocating a run folder or constructing devices.
     cfg = draccus.parse(module.RecordConfig, config_path=source, args=[])
+    launch_overrides = apply_batch_options(cfg, args.episodes, args.reset_time_s)
     if cfg.robot.type != 'denso_robotiq' or cfg.teleop is None or cfg.teleop.type != 'bi_quest_haptics':
         raise ValueError('This launcher supports denso_robotiq + bi_quest_haptics only')
     if cfg.policy is not None or cfg.resume or cfg.dataset.push_to_hub:
@@ -207,8 +229,14 @@ def main():
                 print('RUN_DIR=' + str(run_dir), flush=True)
                 print('Config: ' + str(source), flush=True)
                 print('Mode: ' + ('CHECK ONLY (no hardware)' if args.check else 'LIVE RECORDING'), flush=True)
+                print('Batch: %d episodes; reset interval: %g seconds' %
+                      (cfg.dataset.num_episodes, cfg.dataset.reset_time_s), flush=True)
+                if cfg.dataset.num_episodes > 1:
+                    print('Reset uses live teleoperation; it is not an automatic robot stop. '
+                          'Finish reset with Y and wait for the next recording cue before X.', flush=True)
                 write_json(run_dir / 'started.json', {'time': now(), 'mode': 'check' if args.check else 'record',
-                           'source_config': str(source), 'run_dir': str(run_dir)})
+                           'source_config': str(source), 'run_dir': str(run_dir),
+                           'launch_overrides': launch_overrides})
                 if args.check:
                     make_processors(cfg.robot, cfg.teleop)
                     status = 'check_passed'

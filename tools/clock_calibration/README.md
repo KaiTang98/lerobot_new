@@ -91,7 +91,8 @@ This connection does not continuously validate the frozen clock model.
 ## Optional recording integration
 
 See `../recording_launcher/README.md` for the deployed launcher commands.
-The integration supports a single episode of at most 60 seconds per invocation.
+The integration supports 1..50 saved episodes per invocation, each at most
+60 seconds. Each recording attempt, including a retry, gets its own model.
 
 1. Before device construction, the launcher checks the clock peer/protocol.
    A missing peer fails here, before the launcher opens devices.
@@ -103,12 +104,17 @@ The integration supports a single episode of at most 60 seconds per invocation.
 4. The model freezes for 60 seconds. No probes or fitting run during recording.
    Model calculation can finish just after the first frame: this first release
    produces offline timestamps, not a guaranteed first-frame online estimate.
-5. After existing device cleanup, the launcher stops its own worker and writes
+5. Every record-loop end resumes probes during native reset and video encoding.
+   A bounded ten-second store supplies the next causal five-second fit. All
+   accepted exchanges are streamed to disk; they do not accumulate in RAM.
+6. After existing device cleanup, the launcher stops its own worker and writes
    separate derived timestamps. Original telemetry, video, actions, and nominal
    dataset time are not rewritten. `t_obs` remains Ubuntu observation read-end.
 
 `RUN_DIR/clock_calibration` contains `config.json`, `peers.json`, raw exchanges,
-`calibration.json`, worker/parent phase events and results, `worker.log`,
+`calibrations.jsonl` (one `{call_id, calibration}` per attempt), the first model
+as `calibration.json` for legacy compatibility, worker/parent events and results,
+`worker.log`,
 `attempt_associations.json`, `aligned_timestamps.jsonl`, and
 `alignment_summary.json` (or `alignment_error.json`). The run also snapshots
 both tool and launcher sources. The frozen model's checksum identifies it.
@@ -116,10 +122,28 @@ both tool and launcher sources. The frozen model's checksum identifies it.
 Association uses public telemetry run/path information, ordered attempt events,
 episode indices, and recorded time bounds; it does not read the writer's private
 attempt variable. A discarded attempt remains explicitly discarded. Re-recording
-within the same invocation continues the original workflow but its new attempt
-is **unmapped**; restart the launcher for a fresh calibrated attempt. Expired
+within the same invocation obtains a new model with a new call ID, even when
+the saved episode index is reused. No model is borrowed across attempts. Expired
 frames, incomplete sidecars, missing timestamps and ambiguous associations are
 reported, never assigned a previous model or invented timestamp.
+
+The worker result uses `clock_recording_worker.v2` with `calibration_call_ids`.
+The alignment summary includes per-attempt counts and outcomes. Legacy single
+model runs remain readable; old uncalibrated retry attempts remain unmapped.
+Skipping reset before enough fresh probes are available can leave an attempt
+unmapped. The worker never inserts a blocking delay or robot command to fix it.
+
+Multi-episode clock runs require a configured reset of at least five seconds;
+the launcher defaults to 30 seconds when a zero-reset configuration is used for
+multiple episodes. Native reset is live teleoperation, not a robot stop. Nominal
+recording plus reset duration is limited to three hours; the worker has a hard
+four-hour lifetime including encoding, and bounds of 500 attempts/2048 events.
+These are finite metadata-tool limits, not guarantees of hardware performance.
+
+Ubuntu TCP listeners set `SO_REUSEADDR` before bind, allowing rapid restart after
+connection closure. This does not permit a second active listener on the same
+address/port. No `SO_REUSEPORT`, process killing, port rotation or system change
+is used. An older connection created without reuse may still need to expire.
 
 Legacy `state_read_timing` and the separate `intime_telemetry` read interval are
 converted independently. The latter's `read_*_mono_ns` names still represent
@@ -207,7 +231,8 @@ The tool closes only its own sockets/files. It has no API to terminate other
 processes or send robot commands. A failed result log does not replace an earlier
 exception. Calibration may be unavailable; original data stays untouched.
 
-Omit `--clock-config` to use the original recording behavior. Exact backups of
+Older explicit-opt-in launchers can omit `--clock-config`. The fixed-box shell
+defaults to clock calibration, so omission there does not disable it. Exact backups of
 the two deployed launchers and previously existing tool files are recorded in
 the deployment manifest. Restore only files whose current hash still matches the
 deployed version; preserve later edits. No system service or NTP changes need
@@ -224,7 +249,8 @@ between hosted and updated standalone responders. A pre-update running
 standalone responder must be exited manually before first adoption.
 
 The standalone `respond` CLI retains its original bounded connection timeout.
-Clock math, four-timestamp wire format, calibration fitting and Ubuntu worker
-behavior are unchanged. These modules also have a versioned Windows deployment
-in the nested Windows LeRobot repository. Deploy source copies together and
-record hashes; do not independently fork the protocol.
+Clock math and the four-timestamp wire format are unchanged by batch support.
+The Ubuntu worker now reuses the existing Windows connection for per-attempt
+fits; no Windows responder update is required. Shared protocol changes only
+add local bounded storage helpers, without changing wire messages. Record
+deployment hashes; do not independently fork the protocol.

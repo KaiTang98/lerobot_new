@@ -175,6 +175,8 @@ class BytesSocket:
         self.sent.extend(data)
     def settimeout(self, value):
         self.timeout = value
+    def setsockopt(self, level, option, value):
+        self.option = (level, option, value)
     def close(self):
         self.closed = True
     def __enter__(self):

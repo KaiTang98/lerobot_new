@@ -157,6 +157,7 @@ def calibrate_live(args, out):
     try:
         with ExitStack() as stack:
             listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind((args.bind, args.port))
             listener.listen(1)
             listener.settimeout(args.connect_timeout)

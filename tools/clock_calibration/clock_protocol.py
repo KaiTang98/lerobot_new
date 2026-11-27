@@ -161,7 +161,19 @@ class Replies:
         self.pending = {}
         self.samples = []
         self.accepted = set()
+        self.expired_pending = 0
         self.counts = dict(invalid=0, duplicate=0, unknown=0)
+
+    def prune(self, before_ns):
+        """Keep a bounded recent window; expired replies cannot enter a fit."""
+        if not integer(before_ns):
+            raise ValueError('Invalid probe retention cutoff')
+        self.samples[:] = [s for s in self.samples if s.t1_ns >= before_ns]
+        self.accepted.intersection_update(s.seq for s in self.samples)
+        expired = [seq for seq, stamp in self.pending.items() if stamp < before_ns]
+        for seq in expired:
+            del self.pending[seq]
+        self.expired_pending += len(expired)
 
     def sent(self, seq, stamp):
         if not integer(seq) or not integer(stamp) or seq in self.pending or seq in self.accepted:
@@ -189,6 +201,7 @@ class Replies:
         self.samples.append(sample)
         self.accepted.add(seq)
         del self.pending[seq]
+        return sample
 
     def records(self):
         return [asdict(s) for s in self.samples]

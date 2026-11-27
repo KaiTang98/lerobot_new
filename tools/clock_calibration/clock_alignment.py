@@ -3,7 +3,7 @@ from collections import Counter
 import hashlib
 from pathlib import Path
 
-from clock_model import convert, integer
+from clock_model import convert, integer, session, validate_calibration
 from clock_protocol import decode_json, read_jsonl, write_json, write_jsonl
 
 
@@ -110,17 +110,53 @@ def map_interval(calibration, start, end, observation_ns, invalid_after_ns):
                 conditional_projection_ms=None if bad else max(v['conditional_projection_ms'] for v in mapped))
 
 
+def load_calibrations(out, worker, calls):
+    """Load exact per-call models; never fall back from an invalid batch file."""
+    if worker.get('schema') == 'clock_recording_worker.v2':
+        ids = worker.get('calibration_call_ids')
+        if (not isinstance(ids, list) or any(not session(v) for v in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError('Invalid or duplicate batch calibration call IDs')
+        models = {}
+        path = out/'calibrations.jsonl'
+        if not path.is_file():
+            raise ValueError('Missing batch calibration file')
+        for row in read_jsonl(path):
+            if not isinstance(row, dict) or set(row) != {'call_id', 'calibration'}:
+                raise ValueError('Invalid batch calibration record')
+            call_id = row['call_id']
+            if not session(call_id) or call_id in models:
+                raise ValueError('Invalid or duplicate batch calibration call ID')
+            validate_calibration(row['calibration'])
+            models[call_id] = row['calibration']
+        if set(models) != set(ids) or not set(models).issubset({c['call_id'] for c in calls}):
+            raise ValueError('Batch calibration manifest/call identity mismatch')
+        return models
+    if worker.get('schema') not in (None, 'clock_recording_worker.v1') or (out/'calibrations.jsonl').exists():
+        raise ValueError('Unknown or inconsistent clock worker schema')
+    calibration = read_json(out/'calibration.json')
+    if calibration is None:
+        return {}
+    validate_calibration(calibration)
+    return {worker.get('calibration_call_id'): calibration}
+
+
 def align_run(out, dataset_root):
     out, dataset_root = Path(out), Path(dataset_root).resolve()
     parent = read_json(out/'parent_result.json', {'failures': ['Missing parent result']})
     worker = read_json(out/'worker_result.json', {})
-    calibration = read_json(out/'calibration.json')
     events = list(read_jsonl(out/'parent_events.jsonl'))
     calls = [v for v in events if v['event'] == 'record_begin']
     endings = [v for v in events if v['event'] == 'record_end']
     ends = {v['call_id']: v for v in endings}
     if len(ends) != len(endings) or len({v['call_id'] for v in calls}) != len(calls):
         raise ValueError('Duplicate recording call boundary')
+    calibration_error = None
+    try:
+        calibrations = load_calibrations(out, worker, calls)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        calibrations = {}
+        calibration_error = str(exc)
     # Current launcher creates one telemetry writer per invocation.
     paths = {v.get('telemetry_path') for v in calls}
     if len(paths) != 1 or None in paths:
@@ -144,6 +180,7 @@ def align_run(out, dataset_root):
     counts = Counter()
     mapped_saved = saved = total = 0
     outcomes = {a['episode_attempt_id']: a['outcome'] for a in attempts}
+    attempt_counts = {a['episode_attempt_id']: Counter() for a in attempts}
 
     def rows():
         nonlocal mapped_saved, saved, total
@@ -156,6 +193,7 @@ def align_run(out, dataset_root):
             saved += outcome == 'saved'
             at = row['observation_time_ns']
             association = associations.get(aid)
+            calibration = calibrations.get(association['call_id']) if association else None
             status = 'ok'
             if not complete:
                 status = 'incomplete_telemetry'
@@ -163,9 +201,14 @@ def align_run(out, dataset_root):
                 status = 'association_failed'
             elif parent.get('failures') or worker.get('status') != 'completed':
                 status = 'clock_worker_or_notification_failed'
-            elif calibration is None or association['call_id'] != worker.get('calibration_call_id'):
+            elif calibration_error is not None:
+                status = 'calibration_metadata_invalid'
+            elif calibration is None:
                 status = 'attempt_not_calibrated'
-            elif association['begin_ns'] != calibration['cutoff_ns'] or parent.get('session_id') != calibration['session_id']:
+            elif (association['begin_ns'] != calibration['cutoff_ns']
+                  or parent.get('session_id') != calibration['session_id']
+                  or worker.get('schema') == 'clock_recording_worker.v2'
+                  and worker.get('session_id') != calibration['session_id']):
                 status = 'calibration_boundary_or_session_mismatch'
             elif association['loop_failed']:
                 status = 'record_loop_failed'
@@ -190,16 +233,32 @@ def align_run(out, dataset_root):
                     result.update(windows_read_to_receive_ms=(received-old['ubuntu_ns'][1])/1e6,
                                   receive_to_observation_ms=(at-received)/1e6)
             counts[result['status']] += 1
+            attempt_counts[aid][result['status']] += 1
             mapped_saved += outcome == 'saved' and result['status'] == 'ok'
             yield result
 
     write_jsonl(out/'aligned_timestamps.jsonl', rows())
     if file_digest(path) != digest:
         raise ValueError('Telemetry changed while deriving timestamps; derived files are incomplete')
+    attempt_summaries = []
+    for attempt in attempts:
+        aid = attempt['episode_attempt_id']
+        association = associations.get(aid)
+        call_id = association['call_id'] if association else None
+        calibration = calibrations.get(call_id)
+        frame_counts = attempt_counts[aid]
+        mapped = frame_counts.get('ok', 0)
+        attempt_summaries.append(dict(episode_attempt_id=aid, episode_index=attempt['episode_index'],
+            outcome=attempt['outcome'], call_id=call_id,
+            calibration_id=calibration.get('calibration_id') if calibration else None,
+            total_frames=attempt['count'], mapped_frames=mapped, frame_status_counts=dict(frame_counts),
+            status='ok' if attempt['outcome'] != 'incomplete' and attempt['count'] > 0
+                   and mapped == attempt['count'] else 'incomplete_or_unmapped'))
     summary = dict(status='ok' if saved > 0 and mapped_saved == saved else 'incomplete_or_unmapped',
                    total_frames=total, saved_frames=saved, mapped_saved_frames=mapped_saved,
                    frame_status_counts=dict(counts), input_complete=complete, input_sha256=digest,
                    input_path=str(path), association_error=association_error,
+                   calibration_error=calibration_error, attempts=attempt_summaries,
                    interpretation='Windows read times mapped to Ubuntu; not source sampling or exposure times')
     write_json(out/'alignment_summary.json', summary)
     return summary

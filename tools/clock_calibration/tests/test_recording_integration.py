@@ -56,7 +56,7 @@ class TempTest(unittest.TestCase):
 
 class ConfigTests(TempTest):
     def test_explicit_opt_in_and_scope(self):
-        cfg = types.SimpleNamespace(dataset=types.SimpleNamespace(num_episodes=1, episode_time_s=60),
+        cfg = types.SimpleNamespace(dataset=types.SimpleNamespace(num_episodes=1, episode_time_s=60, reset_time_s=0),
                                     robot=types.SimpleNamespace(record_telemetry=True))
         path = self.root/'config.json'
         config = dict(schema='clock_recording.v1', enabled=True, bind='169.254.55.222',
@@ -65,12 +65,21 @@ class ConfigTests(TempTest):
         self.assertEqual(recording.load_config(path, cfg), config)
         cfg.dataset.num_episodes = 2
         with self.assertRaises(ValueError): recording.load_config(path, cfg)
+        cfg.dataset.reset_time_s = 30
+        self.assertEqual(recording.load_config(path, cfg), config)
+        cfg.dataset.num_episodes = 50
+        self.assertEqual(recording.load_config(path, cfg), config)
+        cfg.dataset.reset_time_s = 600
+        with self.assertRaises(ValueError): recording.load_config(path, cfg)
+        cfg.dataset.reset_time_s = 30
+        cfg.dataset.num_episodes = 51
+        with self.assertRaises(ValueError): recording.load_config(path, cfg)
         config['enabled'] = False
         path.write_bytes(cp.encode_json(config))
         self.assertFalse(recording.load_config(path, cfg)['enabled'])
 
     def test_long_episode_missing_telemetry_and_invalid_settings(self):
-        cfg = types.SimpleNamespace(dataset=types.SimpleNamespace(num_episodes=1, episode_time_s=61),
+        cfg = types.SimpleNamespace(dataset=types.SimpleNamespace(num_episodes=1, episode_time_s=61, reset_time_s=0),
                                     robot=types.SimpleNamespace(record_telemetry=True))
         good = dict(schema='clock_recording.v1', enabled=True, bind='169.254.55.222',
                     peer='169.254.55.221', port=33684, connect_timeout_s=1)
@@ -98,7 +107,7 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(state.calibration['cutoff_ns'], CUTOFF)
         self.assertEqual(state.calibration, cm.fit(stamps(), CUTOFF, SID))
 
-    def test_second_attempt_does_not_refit_or_reuse_identity(self):
+    def test_second_attempt_gets_new_model_and_keeps_legacy_first(self):
         state=self.make_state()
         state.event({'event':'record_begin','local_ns':CUTOFF,'call_id':CALL},CUTOFF)
         original=copy.deepcopy(state.calibration)
@@ -106,11 +115,14 @@ class PhaseTests(unittest.TestCase):
         state.event({'event':'record_begin','local_ns':CUTOFF+2,'call_id':'d'*32},CUTOFF+2)
         self.assertEqual(state.calibration, original)
         self.assertEqual(state.call_id, CALL)
+        self.assertEqual(len(state.calibrations), 2)
+        self.assertNotEqual(state.calibrations[1]['calibration']['calibration_id'], original['calibration_id'])
+        self.assertEqual(state.active_call_id, 'd'*32)
 
-    def test_missing_warmup_is_explicitly_unavailable(self):
+    def test_missing_warmup_is_rejected_as_bad_phase_order(self):
         state=worker.PhaseState(SID)
-        state.event({'event':'record_begin','local_ns':CUTOFF,'call_id':CALL},CUTOFF)
-        self.assertEqual(state.calibration['status'],'unavailable')
+        with self.assertRaises(ValueError):
+            state.event({'event':'record_begin','local_ns':CUTOFF,'call_id':CALL},CUTOFF)
 
     def test_future_phase_rejected(self):
         with self.assertRaises(ValueError):
@@ -377,6 +389,7 @@ class FakeDatasetConfig:
     push_to_hub: bool=False
     num_episodes: int=1
     episode_time_s: float=60
+    reset_time_s: float=0
 
 
 @dataclass

@@ -1,5 +1,6 @@
 """Optional launcher adapter. No device imports; no per-frame network work."""
 import os
+import math
 from pathlib import Path
 import select
 import socket
@@ -28,8 +29,22 @@ def load_config(path, recording_config):
         raise ValueError('Clock connection timeout must be in (0, 60] seconds')
     if config['enabled']:
         dataset = recording_config.dataset
-        if dataset.num_episodes != 1 or not 0 < dataset.episode_time_s <= 60:
-            raise ValueError('Clock-enabled launcher currently supports one episode of up to 60 seconds')
+        if type(dataset.num_episodes) is not int or not 1 <= dataset.num_episodes <= 50:
+            raise ValueError('Clock-enabled launcher supports 1..50 episodes per batch')
+        if (type(dataset.episode_time_s) not in (int, float)
+                or not math.isfinite(dataset.episode_time_s)
+                or not 0 < dataset.episode_time_s <= 60):
+            raise ValueError('Each clock-enabled episode must be at most 60 seconds')
+        reset = dataset.reset_time_s
+        if (type(reset) not in (int, float) or not math.isfinite(reset)
+                or not 0 <= reset <= 600):
+            raise ValueError('Reset duration must be in [0, 600] seconds')
+        if dataset.num_episodes > 1 and reset < 5:
+            raise ValueError('Clock-enabled batches require at least 5 seconds between episodes')
+        nominal_s = (dataset.num_episodes * dataset.episode_time_s
+                     + (dataset.num_episodes - 1) * reset)
+        if nominal_s > 3 * 60 * 60:
+            raise ValueError('Planned recording/reset time exceeds 3 hours; use smaller batches')
         if not recording_config.robot.record_telemetry:
             raise ValueError('Clock recording requires record_telemetry=true')
     return config
@@ -81,7 +96,7 @@ class ClockSession:
         """Memory append + one nonblocking local datagram. Never wait for the worker."""
         message = dict(event=event, local_ns=time.monotonic_ns(), **fields)
         try:
-            if len(self.events) >= 128:
+            if len(self.events) >= 2048:
                 raise ValueError('Clock phase event capacity exceeded')
             self.events.append(message)
             raw = encode_json(message)
