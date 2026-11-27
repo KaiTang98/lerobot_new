@@ -1,6 +1,6 @@
 """Independent clock probe CLI. No robot, camera, serial, or control imports."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import sys
 import time
 import uuid
 
+from clock_instance import responder_guard
 from clock_model import Exchange, WINDOW_NS, convert, fit, validate_calibration
 from clock_protocol import (PROTOCOL, SIZE, Replies, address, check_hello, decode_json,
                             new_output, pack, port, read_jsonl, receive_control,
@@ -290,7 +291,9 @@ def main(argv=None):
     try:
         operation = {'calibrate': calibrate_live, 'respond': respond_live,
                      'fit': fit_file, 'convert': convert_file}[args.command]
-        ok = operation(args, out)
+        guard = responder_guard(args.bind, args.peer, args.port) if args.command == 'respond' else nullcontext()
+        with guard:
+            ok = operation(args, out)
     except BaseException as exc:
         try:
             write_json(out / 'result.json', {'status': 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'error',

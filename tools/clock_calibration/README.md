@@ -212,3 +212,19 @@ the two deployed launchers and previously existing tool files are recorded in
 the deployment manifest. Restore only files whose current hash still matches the
 deployed version; preserve later edits. No system service or NTP changes need
 restoring. Do not use a broad Git clean/reset. Device control source is unchanged.
+
+## Parent-owned Windows responder (2026-11-27)
+
+The Windows unified server entry launches `clock_host.py` as a separate
+process. Parent stdin EOF ends ownership. Idle waiting may exceed five minutes,
+but an established session still uses the reviewed 30/120-second deadlines.
+Session errors are logged and exit the helper, without restarting or stopping
+the robot server. `clock_instance.py` shares a Windows nonblocking mutex
+between hosted and updated standalone responders. A pre-update running
+standalone responder must be exited manually before first adoption.
+
+The standalone `respond` CLI retains its original bounded connection timeout.
+Clock math, four-timestamp wire format, calibration fitting and Ubuntu worker
+behavior are unchanged. These modules also have a versioned Windows deployment
+in the nested Windows LeRobot repository. Deploy source copies together and
+record hashes; do not independently fork the protocol.

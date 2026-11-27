@@ -64,3 +64,18 @@ do not include the unrelated `external/mesh_gat` modification. The deployed data
 folder is outside Git, so its copies are backed up separately. Use the task's
 hash-checked restore tool if undoing the integration. Omitting `--clock-config`
 is enough to stop using calibration without restoring any source or settings.
+
+## Fixed-box short command (2026-11-27)
+
+`start_fixed_box.sh` is the versioned source for the deployed
+`/home/ktang/ws/data/261127_1503_FixedBox/start_record.sh`. Deploy it beside
+`start_record.py`, `record_feedback.py`, `collect_fixed_box.yaml`,
+`clock_calibration.json` and `sounds/`. Do not execute this template directory.
+
+Run `bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh`. The shell
+passes the two same-directory configuration paths by default and forwards
+additional arguments afterward, including `--check` and explicit overrides.
+Each invocation still creates a dated run and obtains a fresh calibration.
+Older data folders retain their previous explicit opt-in behavior.
+Use the Windows unified `tools/collection_launcher/start_server.py` entry;
+there is no separate clock command for ordinary recording.
