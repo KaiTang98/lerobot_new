@@ -233,7 +233,8 @@ def main():
                       (cfg.dataset.num_episodes, cfg.dataset.reset_time_s), flush=True)
                 if cfg.dataset.num_episodes > 1:
                     print('Reset uses live teleoperation; it is not an automatic robot stop. '
-                          'Finish reset with Y and wait for the next recording cue before X.', flush=True)
+                          'Y ends Quest teleoperation; Enter finishes reset. '
+                          'Wait for the next recording cue before X.', flush=True)
                 write_json(run_dir / 'started.json', {'time': now(), 'mode': 'check' if args.check else 'record',
                            'source_config': str(source), 'run_dir': str(run_dir),
                            'launch_overrides': launch_overrides})

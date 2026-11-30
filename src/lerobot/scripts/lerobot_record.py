@@ -301,8 +301,13 @@ def record_loop(
     while timestamp < control_time_s:
         start_loop_t = time.perf_counter()
 
-        if events["exit_early"]:
-            events["exit_early"] = False
+        if hasattr(events, "consume_loop_exit"):
+            exit_requested = events.consume_loop_exit()
+        else:
+            exit_requested = events["exit_early"]
+            if exit_requested:
+                events["exit_early"] = False
+        if exit_requested:
             break
 
         # Get robot observation
@@ -508,7 +513,10 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         if teleop is not None:
             teleop.connect()
 
-        listener, events = init_keyboard_listener()
+        listener, events = init_keyboard_listener(recording=True)
+        print("Recording keys: Right=end capture; Enter=end reset; Left=discard and retry; "
+              "Esc=save and exit; Q=discard and exit. These keys are not a robot emergency stop.")
+        events.set_phase("warmup")
 
         if telemetry is not None:
             telemetry.phase("warmup", "start")
@@ -655,6 +663,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                             pass
 
 
+                events.set_phase("record")
                 if telemetry is not None:
                     telemetry.begin_episode(dataset.num_episodes)
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
@@ -681,6 +690,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 if not events["stop_recording"] and (
                     (recorded_episodes < cfg.dataset.num_episodes - 1) or events["rerecord_episode"]
                 ):
+                    events.set_phase("reset")
                     if telemetry is not None:
                         telemetry.phase("reset", "start")
                     log_say("Reset the environment", cfg.play_sounds)
@@ -700,21 +710,41 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                     if telemetry is not None:
                         telemetry.phase("reset", "end")
 
-                if events["rerecord_episode"]:
-                    log_say("Re-record episode", cfg.play_sounds)
+                # Freeze the save/discard decision before processing later stop requests.
+                # Phase changes and key handling share a lock in RecordingEvents.
+                disposition = events.commit_attempt()
+                discard_and_stop = disposition == "discard_stop"
+                empty_episode = dataset.episode_buffer is None or dataset.episode_buffer["size"] == 0
+                if discard_and_stop or disposition == "discard_retry" or empty_episode:
+                    if discard_and_stop:
+                        log_say("Discard current episode and stop recording", cfg.play_sounds)
+                    elif disposition == "discard_retry":
+                        log_say("Re-record episode", cfg.play_sounds)
+                    else:
+                        log_say("Empty episode discarded", cfg.play_sounds)
                     events["rerecord_episode"] = False
-                    events["exit_early"] = False
-                    dataset.clear_episode_buffer()
+                    if dataset.episode_buffer is not None:
+                        dataset.clear_episode_buffer()
                     if telemetry is not None:
-                        telemetry.discard_episode()
+                        reason = ("discard_and_stop" if discard_and_stop else
+                                  "rerecord" if disposition == "discard_retry" else "empty_episode")
+                        telemetry.discard_episode(reason=reason)
+                    events.set_phase("idle")
+                    if events["stop_recording"]:
+                        break
                     continue
 
+                if events["stop_recording"]:
+                    log_say("Save current episode and stop recording", cfg.play_sounds)
+                else:
+                    log_say("Saving episode", cfg.play_sounds)
                 if telemetry is not None:
                     telemetry.check_episode_buffer(dataset.episode_buffer)
                 dataset.save_episode()
                 if telemetry is not None:
                     telemetry.episode_saved()
                 recorded_episodes += 1
+                events.set_phase("idle")
 
         log_say("Stop recording", cfg.play_sounds, blocking=True)
 

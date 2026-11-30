@@ -56,7 +56,9 @@ PHASES = [
     ('Warmup Record.', 'Warmup recording'),
     ('Recording episode 12', 'Start recording episode 12'),
     ('Reset the environment', 'Reset the environment'),
-    ('Re-record episode', 'Re-record episode'),
+    ('Re-record episode', 'Discard current episode and re-record'),
+    ('Save current episode and stop recording', 'Save current episode and finish batch'),
+    ('Discard current episode and stop recording', 'Discard current episode and finish batch'),
     ('Stop recording', 'Stop recording'),
     ('Exiting', 'Recording finished'),
 ]
@@ -146,16 +148,51 @@ class VoiceTests(unittest.TestCase):
                             for child in self.children for timeout in child.communications))
         self.assertEqual(f.pending, [])
 
-    def test_manual_voice_test_uses_six_spoken_phrases_and_bounded_wait(self):
+    def test_manual_voice_test_uses_nine_spoken_phrases_and_bounded_wait(self):
         f = feedback.PhaseFeedback(True)
         f.test()
-        self.assertEqual(len(self.commands), 6)
+        self.assertEqual(len(self.commands), 9)
         texts = [command[-1] for command in self.commands]
         for expected in ('Warmup recording', 'Reset the environment',
-                         'Re-record episode', 'Stop recording', 'Recording finished'):
+                         'Discard current episode and re-record',
+                         'Save current episode and finish batch',
+                         'Discard current episode and finish batch',
+                         'Empty episode discarded',
+                         'Stop recording', 'Recording finished'):
             self.assertIn(expected, texts)
         self.assertTrue(any(text.startswith('Start recording episode') for text in texts))
         self.assertTrue(all(child.communications for child in self.children))
+
+    def test_record_and_reset_explain_distinct_keys(self):
+        f = feedback.PhaseFeedback(False)
+        f.log_say('Recording episode 0')
+        capture = self.stdout.getvalue()
+        self.assertIn('Right: end capture', capture)
+        self.assertIn('Esc: save and exit | Q: discard and exit', capture)
+        self.stdout.seek(0); self.stdout.truncate(0)
+        f.log_say('Reset the environment')
+        reset = self.stdout.getvalue()
+        self.assertIn('Enter: finish reset', reset)
+        self.assertIn('Right is ignored during reset', reset)
+        self.assertNotIn('Right: finish reset', reset)
+        self.popen.assert_not_called()
+
+    def test_terminal_decisions_have_distinct_speech_and_preservation_messages(self):
+        f = feedback.PhaseFeedback(True)
+        f.log_say('Discard current episode and stop recording', blocking=True)
+        self.assertIn('keep previously saved episodes', self.stdout.getvalue())
+        self.assertEqual(self.commands[-1][-1], 'Discard current episode and finish batch')
+        f.log_say('Save current episode and stop recording', blocking=True)
+        self.assertEqual(self.commands[-1][-1], 'Save current episode and finish batch')
+        self.assertTrue(all(not child.communications for child in self.children))
+
+    def test_empty_episode_message_does_not_claim_saved_frames(self):
+        f = feedback.PhaseFeedback(True)
+        f.log_say('Empty episode discarded')
+        self.assertEqual(self.commands[-1][-1], 'Empty episode discarded')
+        self.assertIn('No frames were saved for this attempt', self.stdout.getvalue())
+        self.assertNotIn('SAVE CURRENT EPISODE AND EXIT', self.stdout.getvalue())
+        self.assertTrue(all(not child.communications for child in self.children))
 
     def test_test_sound_cli_returns_before_project_or_device_imports(self):
         before = {name for name in sys.modules if name.startswith('lerobot')}

@@ -206,9 +206,9 @@ class TelemetryWriter:
         self._checked_size = None
 
     @_record_only
-    def discard_episode(self):
+    def discard_episode(self, reason="rerecord"):
         fields = self._attempt_fields()
-        self._emit('episode_discarded', **fields, frame_count=self._attempt['frames'], reason='rerecord')
+        self._emit('episode_discarded', **fields, frame_count=self._attempt['frames'], reason=reason)
         self._file.flush()
         self._attempt = None
         self._checked_size = None

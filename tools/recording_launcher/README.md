@@ -34,25 +34,34 @@ not exceed three hours; the metadata worker has a four-hour total limit.
 
 ## Keyboard controls and spoken phases
 
-These are the existing LeRobot bindings, not new robot controls:
+These recording-specific bindings replace the previous shared Right-arrow
+behavior. They do not change Quest or robot motion commands:
 
 | Key | While recording | While resetting |
 |---|---|---|
-| Right arrow | Finish this attempt early; reset follows if another episode is needed | Finish reset early, then save/encode and proceed |
+| Right arrow | Finish this attempt early; reset follows if another episode is needed | Ignored |
+| Enter | Ignored | Finish reset early, then save/encode and proceed |
 | Left arrow | Discard this unsaved attempt and re-record the same episode index | Discard the preceding unsaved attempt and re-record it |
 | Esc | End the batch; normal completion saves the current attempt | End the batch; normal completion saves the preceding attempt |
+| Q | Discard the current unsaved attempt and end the batch | Discard the preceding unsaved attempt and end the batch |
 | Up / Down | No binding | No binding |
 
-Do not use keys during encoding to try to undo an already saved episode: the
-listener remains active and may carry the key flag into the next loop. Keys
-control recording phases, not robot stopping. X/Y remain the Quest teleoperation
-enable/end controls; Y does not advance the reset timer. End teleoperation with
-Y before waiting or handling objects as required by the existing procedure.
+Q keeps previously saved episodes. It does not delete a completed dataset or
+undo an episode whose saving/encoding has already started. Q or Esc during
+saving requests batch exit after that save; arrows and Enter during saving do
+not carry into the next episode. A held key is consumed once and must be
+released before another press is accepted. Each phase clears nonterminal events
+from the preceding phase. Use Q directly rather than trying Left followed by Esc.
+
+Keys control recording phases, not robot stopping. X/Y retain their existing
+Quest enable/end semantics; Y does not advance the reset timer or disable
+impedance control. Reset remains live teleoperation. Recording completion or an
+exit key is not a safety stop and does not prove that the arm has stopped.
 
 The existing native order is warmup, record, reset (unless finishing), save/
 encode, then the next recording. Reset remains live teleoperation and is not
 saved as demonstration frames. The multi-episode launcher defaults to 30 seconds
-of reset; Right arrow can finish it early. If reset is skipped too quickly, the
+of reset; Enter can finish it early. If reset is skipped too quickly, the
 next clock fit may have insufficient recent probes and is explicitly marked
 uncalibrated. No blocking calibration wait is inserted.
 
@@ -62,7 +71,10 @@ of beep WAV files. It announces:
 - Warmup recording
 - Start recording episode N
 - Reset the environment
-- Re-record episode
+- Discard current episode and re-record
+- Save current episode and finish batch
+- Discard current episode and finish batch
+- Empty episode discarded
 - Stop recording
 - Recording finished
 
@@ -71,7 +83,7 @@ blocking Stop recording callback. Speech failures only warn in the console.
 After the normal device cleanup, the launcher reaps only its own speech clients.
 Existing beep files remain untouched but are no longer played by this launcher.
 
-Preview all six phrases without importing LeRobot or connecting any device:
+Preview all nine phrases without importing LeRobot or connecting any device:
 
 ```bash
 bash /home/ktang/ws/data/261127_1503_FixedBox/start_record.sh --test-sound
@@ -107,8 +119,10 @@ owned localhost endpoints and synthetic telemetry, never hardware.
 
 `start_fixed_box.sh` supplies same-directory YAML and clock JSON defaults and
 forwards additional flags. Older data folders are not updated by this change.
-Review only these tools when committing; exclude unrelated mesh submodule,
-data, logs and credentials. The data-folder copies are outside project Git and
-are backed up separately. Use the deployment's hash-checked restore manifest,
-which refuses to overwrite later edits. No NTP, driver, robot server, DLL/RTA,
-Quest or LeRobot control-loop changes are needed.
+Review the recording event handling, recorder orchestration and these tools
+when committing; exclude unrelated mesh submodule, data, logs and credentials.
+The data-folder copies are outside project Git and are backed up separately.
+Use the deployment's hash-checked restore manifest, which refuses to overwrite
+later edits. No NTP, driver, robot server, DLL/RTA or Quest changes are included.
+This folder has matching prompts for the updated recording keys; older external
+launcher copies have not been updated and can still print obsolete instructions.

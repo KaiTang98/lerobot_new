@@ -253,6 +253,32 @@ class TelemetryWriterTests(unittest.TestCase):
         discarded = next(r for r in parsed if r['event']=='episode_discarded')
         self.assertNotEqual(saved['episode_attempt_id'], discarded['episode_attempt_id'])
         self.assertEqual(saved['episode_index'], discarded['episode_index'])
+        self.assertEqual(discarded['reason'], 'rerecord')
+
+    def test_discard_stop_keeps_prior_saved_attempt_and_records_reason(self):
+        w = self.new(); w.begin_episode(0); self.frame(w); self.save(w)
+        w.begin_episode(1); self.frame(w, ep=1)
+        w.discard_episode(reason='discard_and_stop'); w.finish()
+        parsed = read_complete(w.path)
+        saved = [r for r in parsed if r['event']=='episode_saved']
+        discarded = [r for r in parsed if r['event']=='episode_discarded']
+        self.assertEqual([r['episode_index'] for r in saved], [0])
+        self.assertEqual(len(discarded), 1)
+        self.assertEqual(discarded[0]['episode_index'], 1)
+        self.assertEqual(discarded[0]['reason'], 'discard_and_stop')
+        self.assertEqual(discarded[0]['frame_count'], 1)
+        marker = json.loads(w.path.with_name('completion.json').read_text())
+        self.assertEqual(marker['saved_episodes'], 1)
+        self.assertEqual(marker['frame_records'], 2)
+
+    def test_empty_discard_reason_has_zero_frames_and_no_time_origin(self):
+        w = self.new(); w.begin_episode(0)
+        w.discard_episode(reason='empty_episode'); w.finish()
+        parsed = read_complete(w.path)
+        discarded = next(r for r in parsed if r['event']=='episode_discarded')
+        self.assertEqual(discarded['reason'], 'empty_episode')
+        self.assertEqual(discarded['frame_count'], 0)
+        self.assertFalse(any(r['event'] in ('frame','episode_time_origin','episode_saved') for r in parsed))
 
     def test_multiple_episodes_and_phase_events_have_no_phantom_frames(self):
         w = self.new(); w.phase('warmup', 'start'); w.phase('warmup', 'end')

@@ -79,15 +79,28 @@ class PhaseFeedback:
         elif text.startswith('Recording episode'):
             spoken = 'Start recording episode' + text[len('Recording episode'):]
             print('\n========== ' + spoken + ' ==========\n', flush=True)
-            print('Right: end this episode | Left: discard and re-record | Esc: finish batch', flush=True)
+            print('Right: end capture | Left: discard and re-record | Esc: save and exit | Q: discard and exit', flush=True)
         elif text.startswith('Reset the environment'):
             duration = '' if self.reset_time_s is None else ' (up to %g seconds)' % self.reset_time_s
             print('\n========== RESET THE ENVIRONMENT' + duration + ' | Not saved ==========\n', flush=True)
-            print('Right: finish reset | Left: discard and re-record | Esc: finish batch', flush=True)
+            print('Enter: finish reset | Left: discard and re-record | Esc: save and exit | Q: discard and exit', flush=True)
+            print('Right is ignored during reset. Release a key before using it again.', flush=True)
             print('Reset remains LIVE TELEOPERATION. Y ends teleoperation, not the reset timer.', flush=True)
             print('Allow time for clock calibration; saving/encoding follows reset.', flush=True)
         elif text.startswith('Re-record episode'):
+            spoken = 'Discard current episode and re-record'
             print('\n========== RE-RECORD EPISODE | Current attempt discarded ==========\n', flush=True)
+        elif text.startswith('Discard current episode and stop recording'):
+            spoken = 'Discard current episode and finish batch'
+            print('\n========== DISCARD CURRENT EPISODE AND EXIT ==========\n', flush=True)
+            print('Discard the current unsaved attempt; keep previously saved episodes.', flush=True)
+        elif text.startswith('Save current episode and stop recording'):
+            spoken = 'Save current episode and finish batch'
+            print('\n========== SAVE CURRENT EPISODE AND EXIT ==========\n', flush=True)
+            print('Keep the current attempt and previously saved episodes.', flush=True)
+        elif text.startswith('Empty episode discarded'):
+            print('\n========== EMPTY EPISODE DISCARDED ==========\n', flush=True)
+            print('No frames were saved for this attempt; previously saved episodes are kept.', flush=True)
         elif text.startswith('Stop recording'):
             print('\n========== STOP RECORDING | Disconnecting devices ==========\n', flush=True)
         elif text.startswith('Exiting'):
@@ -108,7 +121,11 @@ class PhaseFeedback:
     def test(self):
         print('AUDIO PREVIEW ONLY: no robot, camera, gripper, Quest or clock connection.', flush=True)
         for text in ('Warmup recording', 'Start recording episode 0', 'Reset the environment',
-                     'Re-record episode', 'Stop recording', 'Recording finished'):
+                     'Discard current episode and re-record',
+                     'Save current episode and finish batch',
+                     'Discard current episode and finish batch',
+                     'Empty episode discarded',
+                     'Stop recording', 'Recording finished'):
             print('[SPEECH PREVIEW] ' + text, flush=True)
             self.speak(text, wait=True)
         print('Preview completed. Confirm speech is audible on the selected Ubuntu output.', flush=True)

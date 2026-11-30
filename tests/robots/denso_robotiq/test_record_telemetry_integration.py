@@ -94,7 +94,20 @@ class Dataset:
 def environment(root, enabled=True, scenario='success', source=RECORDER, episodes=1, fps=2):
     f = helpers.fixture(connect=False, cameras=False)
     f.robot.config.record_telemetry = enabled
-    f.loop_clock = LoopClock(); f.events = dict(exit_early=False, stop_recording=False, rerecord_episode=False)
+    f.loop_clock = LoopClock()
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    recording_keys = any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == 'init_keyboard_listener'
+        and any(kw.arg == 'recording' and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True for kw in node.keywords)
+        for node in ast.walk(tree)
+    )
+    if recording_keys:
+        event_module = load_file('_recording_events_fixture', PROJECT/'src/lerobot/utils/recording_events.py')
+        f.events = event_module.RecordingEvents()
+    else:
+        f.events = dict(exit_early=False, stop_recording=False, rerecord_episode=False)
     f.dataset = Dataset(root, f.calls, fps, start_episode=7 if scenario=='resume' else 0)
     f.writers, f.getter_calls, f.attempts = [], 0, 0
     f.phase = 'warmup'; f.formal_actions = 0
@@ -117,6 +130,10 @@ def environment(root, enabled=True, scenario='success', source=RECORDER, episode
                 if scenario in ('early','rerecord') and f.attempts==1 and f.formal_actions==1:
                     f.events['exit_early'] = True
                     f.events['stop_recording' if scenario=='early' else 'rerecord_episode'] = True
+                if scenario=='discard_stop' and f.attempts==1 and f.formal_actions==1:
+                    f.events.press('q')
+                if scenario=='discard_stop_after_saved' and f.attempts==2 and f.formal_actions==1:
+                    f.events.press('q')
                 if scenario=='interrupt' and f.formal_actions==2:
                     f.original_error = KeyboardInterrupt('injected interrupt'); raise f.original_error
                 if scenario=='control_error' and f.formal_actions==2:
@@ -158,7 +175,7 @@ def environment(root, enabled=True, scenario='success', source=RECORDER, episode
         combine_feature_dicts=lambda *args:{}, aggregate_pipeline_dataset_features=lambda **kwargs:{},
         create_initial_features=lambda **kwargs:{}, LeRobotDataset=DatasetFactory,
         sanity_check_dataset_name=lambda *args:None, sanity_check_dataset_robot_compatibility=lambda *args:None,
-        VideoEncodingManager=Encoding, init_keyboard_listener=lambda:(None,f.events),
+        VideoEncodingManager=Encoding, init_keyboard_listener=lambda **kwargs:(None,f.events),
         log_say=lambda *args,**kwargs:None, is_headless=lambda:True, busy_wait=f.loop_clock.wait,
         Teleoperator=TeleopBase, build_dataset_frame=build_frame, ACTION='action', OBS_STR='observation')
     f.ns = recorder_functions(source, ns)
@@ -167,6 +184,11 @@ def environment(root, enabled=True, scenario='success', source=RECORDER, episode
         f.phase = 'record' if kwargs.get('dataset') is not None else 'other'
         if f.phase=='record':
             f.attempts += 1; f.formal_actions = 0
+            if scenario=='empty_then_success' and f.attempts==1:
+                f.events.press('right')
+                f.events.release('right')
+            if scenario=='empty_discard_stop' and f.attempts==1:
+                f.events.press('q')
             if scenario=='add_error':
                 f.original_error = ValueError('injected add_frame error'); f.dataset.add_error=f.original_error
             if scenario=='save_error':
@@ -266,6 +288,50 @@ class RecorderIntegrationTests(unittest.TestCase):
         data=file_tests.read_complete(f.writers[0].path)
         self.assert_observation_clock(data)
         self.assertEqual({r['episode_index'] for r in data if r['event']=='frame'}, {7})
+
+    def test_discard_stop_has_real_writer_reason_and_no_saved_episode(self):
+        f=self.fixture(scenario='discard_stop',episodes=3); invoke(f)
+        data=file_tests.read_complete(f.writers[0].path)
+        discarded=[r for r in data if r['event']=='episode_discarded']
+        self.assertEqual(len(f.dataset.saved),0)
+        self.assertEqual(len(discarded),1)
+        self.assertEqual(discarded[0]['reason'],'discard_and_stop')
+        self.assertEqual(discarded[0]['frame_count'],1)
+        self.assertFalse(any(r['event']=='episode_saved' for r in data))
+        self.assertEqual(sum(c[0]=='transport.close' for c in f.calls),1)
+
+    def test_discard_stop_preserves_previously_saved_episode(self):
+        f=self.fixture(scenario='discard_stop_after_saved',episodes=3); invoke(f)
+        data=file_tests.read_complete(f.writers[0].path)
+        self.assertEqual(len(f.dataset.saved),1)
+        saved=[r for r in data if r['event']=='episode_saved']
+        discarded=[r for r in data if r['event']=='episode_discarded']
+        self.assertEqual([r['episode_index'] for r in saved],[0])
+        self.assertEqual([r['episode_index'] for r in discarded],[1])
+        self.assertEqual(discarded[0]['reason'],'discard_and_stop')
+        self.assertEqual(f.attempts,2)
+
+    def test_empty_capture_is_discarded_with_reason_then_retried(self):
+        f=self.fixture(scenario='empty_then_success'); invoke(f)
+        data=file_tests.read_complete(f.writers[0].path)
+        discarded=[r for r in data if r['event']=='episode_discarded']
+        self.assertEqual(len(discarded),1)
+        self.assertEqual(discarded[0]['reason'],'empty_episode')
+        self.assertEqual(discarded[0]['frame_count'],0)
+        self.assertEqual(len(f.dataset.saved),1)
+        self.assertEqual(f.dataset.saved[0]['episode_index'],0)
+        self.assertEqual(f.attempts,2)
+
+    def test_q_before_first_capture_frame_is_discarded_and_complete(self):
+        f=self.fixture(scenario='empty_discard_stop'); invoke(f)
+        data=file_tests.read_complete(f.writers[0].path)
+        discarded=[r for r in data if r['event']=='episode_discarded']
+        self.assertEqual(len(discarded),1)
+        self.assertEqual(discarded[0]['reason'],'discard_and_stop')
+        self.assertEqual(discarded[0]['frame_count'],0)
+        self.assertEqual(f.dataset.saved,[])
+        self.assertEqual(f.attempts,1)
+        self.assertFalse(any(r['event']=='episode_time_origin' for r in data))
 
     def test_disabled_creates_no_files_and_calls_no_getter(self):
         f=self.fixture(enabled=False); invoke(f)

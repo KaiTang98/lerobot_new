@@ -115,7 +115,7 @@ def predict_action(
     return action
 
 
-def init_keyboard_listener():
+def init_keyboard_listener(*, recording=False):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
 
@@ -128,6 +128,9 @@ def init_keyboard_listener():
         - The `pynput.keyboard.Listener` instance, or `None` if in a headless environment.
         - A dictionary of event flags (e.g., `exit_early`) that are set by key presses.
     """
+    if recording:
+        return _init_recording_keyboard_listener()
+
     # Allow to exit early while recording an episode or resetting the environment,
     # by tapping the right arrow key '->'. This might require a sudo permission
     # to allow your terminal to monitor keyboard events.
@@ -165,6 +168,47 @@ def init_keyboard_listener():
     listener = keyboard.Listener(on_press=on_press)
     listener.start()
 
+    return listener, events
+
+
+def _init_recording_keyboard_listener():
+    """Opt-in recording controls; the default listener remains unchanged."""
+    from lerobot.utils.recording_events import RecordingEvents
+
+    events = RecordingEvents()
+    if is_headless():
+        logging.warning(
+            "Headless environment detected. Recording keyboard controls are unavailable."
+        )
+        return None, events
+
+    from pynput import keyboard
+
+    def key_name(key):
+        special = {
+            keyboard.Key.right: "right",
+            keyboard.Key.left: "left",
+            keyboard.Key.enter: "enter",
+            keyboard.Key.esc: "esc",
+        }
+        if key in special:
+            return special[key]
+        char = getattr(key, "char", None)
+        return "q" if isinstance(char, str) and char.lower() == "q" else None
+
+    def on_press(key):
+        try:
+            message = events.press(key_name(key))
+            if message:
+                print(message)
+        except Exception as exc:
+            logging.exception("Error handling recording key press: %s", exc)
+
+    def on_release(key):
+        events.release(key_name(key))
+
+    listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+    listener.start()
     return listener, events
 
 
