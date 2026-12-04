@@ -216,6 +216,118 @@ class RobotRecordTests(unittest.TestCase):
             blocker.start()
             self.addCleanup(blocker.stop)
 
+
+    def startup_fixture(self, fail_at=None, partial_camera=False, camera_count=2):
+        f = fixture(connect=False, cameras=False)
+
+        def record(name):
+            f.calls.append((name,))
+            if name == fail_at:
+                raise RuntimeError('startup failure at ' + name)
+
+        def make_camera(name):
+            camera = SimpleNamespace(is_connected=False)
+
+            def connect():
+                if partial_camera and fail_at == name + '.connect':
+                    camera.is_connected = True
+                record(name + '.connect')
+                camera.is_connected = True
+
+            def disconnect():
+                record(name + '.disconnect')
+                camera.is_connected = False
+
+            camera.connect, camera.disconnect = connect, disconnect
+            return camera
+
+        def worker_factory(name):
+            def create():
+                record(name + '.create')
+                # Match the real transport/worker close interface, including
+                # cleanup after a partially completed connect.
+                return SimpleNamespace(
+                    connect=lambda: record(name + '.connect'),
+                    close=lambda: record(name + '.close'),
+                    send=forbidden, submit=forbidden,
+                    resetActivate=forbidden, activate=forbidden)
+            return create
+
+        f.robot.cameras = {str(i): make_camera('camera' + str(i))
+                           for i in range(camera_count)}
+        f.robot._transport_factory = worker_factory('transport')
+        f.robot._gripper_factory = worker_factory('gripper')
+        return f
+
+    def test_all_cameras_finish_before_io_workers_are_constructed(self):
+        f = self.startup_fixture()
+        f.robot.connect()
+        self.assertEqual([c[0] for c in f.calls], [
+            'camera0.connect', 'camera1.connect', 'transport.create',
+            'transport.connect', 'gripper.create', 'gripper.connect'])
+        self.assertTrue(f.robot.is_connected)
+
+    def test_no_camera_startup_preserves_transport_then_gripper(self):
+        f = self.startup_fixture(camera_count=0)
+        f.robot.connect()
+        self.assertEqual([c[0] for c in f.calls], [
+            'transport.create', 'transport.connect',
+            'gripper.create', 'gripper.connect'])
+
+    def test_camera_failure_never_constructs_io_workers(self):
+        for index in (0, 1):
+            for partial in (False, True):
+                with self.subTest(camera=index, partial=partial):
+                    f = self.startup_fixture(
+                        fail_at=f'camera{index}.connect', partial_camera=partial)
+                    with self.assertRaisesRegex(RuntimeError, 'startup failure'):
+                        f.robot.connect()
+                    expected = [f'camera{i}.connect' for i in range(index + 1)]
+                    expected += [f'camera{i}.disconnect'
+                                 for i in range(index + int(partial))]
+                    self.assertEqual([c[0] for c in f.calls], expected)
+                    self.assertFalse(f.robot.is_connected)
+                    self.assertFalse(f.robot._cleanup_failed)
+
+    def test_worker_startup_failure_cleans_up_opened_resources(self):
+        cameras = ['camera0.connect', 'camera1.connect']
+        camera_cleanup = ['camera0.disconnect', 'camera1.disconnect']
+        cases = [
+            ('transport.create',
+             ['transport.create'], []),
+            ('transport.connect',
+             ['transport.create', 'transport.connect'], ['transport.close']),
+            ('gripper.create',
+             ['transport.create', 'transport.connect', 'gripper.create'],
+             ['transport.close']),
+            ('gripper.connect',
+             ['transport.create', 'transport.connect',
+              'gripper.create', 'gripper.connect'],
+             ['gripper.close', 'transport.close']),
+        ]
+        for stage, attempted, cleanup in cases:
+            with self.subTest(stage=stage):
+                f = self.startup_fixture(fail_at=stage)
+                with self.assertRaisesRegex(RuntimeError, 'startup failure'):
+                    f.robot.connect()
+                self.assertEqual([c[0] for c in f.calls],
+                                 cameras + attempted + camera_cleanup + cleanup)
+                self.assertFalse(f.robot.is_connected)
+                self.assertFalse(f.robot._cleanup_failed)
+
+    def test_startup_prerequisites_still_fail_before_any_device_connect(self):
+        for key, value, error in [
+            ('hardware_enabled', False, RuntimeError),
+            ('gripper_speed', None, ValueError),
+            ('gripper_force', None, ValueError),
+        ]:
+            with self.subTest(key=key):
+                f = self.startup_fixture()
+                setattr(f.robot.config, key, value)
+                with self.assertRaises(error):
+                    f.robot.connect()
+                self.assertEqual(f.calls, [])
+
     def test_initial_and_connected_records_are_explicitly_unavailable(self):
         f = fixture(connect=False)
         expected = {'schema_version': 1, 'observation': None, 'action': None}
@@ -445,7 +557,7 @@ class RobotRecordTests(unittest.TestCase):
         self.assertIsNone(f.robot.get_record_telemetry()['action'])
         f.calls.clear()
         f.robot.connect()
-        self.assertEqual([c[0] for c in f.calls], ['transport.connect', 'gripper.connect', 'camera.connect'])
+        self.assertEqual([c[0] for c in f.calls], ['camera.connect', 'transport.connect', 'gripper.connect'])
         f.robot.get_observation()
         self.assertEqual(f.robot.get_record_telemetry()['observation']['observation_id'], 1)
 
@@ -482,6 +594,13 @@ class RobotRecordTests(unittest.TestCase):
 
         def run(module, scenario):
             f = fixture(module)
+            expected_startup = (
+                ['camera.connect', 'transport.connect', 'gripper.connect']
+                if module is robot_module else
+                ['transport.connect', 'gripper.connect', 'camera.connect'])
+            self.assertEqual([c[0] for c in f.calls], expected_startup)
+            # Only startup order changes; compare every subsequent runtime call.
+            f.calls.clear()
             outputs, failure = [], None
             try:
                 for i, overrides in enumerate([

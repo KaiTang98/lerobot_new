@@ -79,12 +79,13 @@ class DensoRobotiq(Robot):
             if self.config.diagnostics_path:
                 # Never overwrite an earlier session. Caller chooses a new path.
                 self._diag = Path(self.config.diagnostics_path).open('x',encoding='utf-8')
+            # Finish camera startup before polling threads: RealSense start can hold the GIL.
+            for cam in self.cameras.values():
+                cam.connect()
             self._transport = self._transport_factory()
             self._transport.connect()
             self._gripper = self._gripper_factory()
             self._gripper.connect()  # reads status; no resetActivate/calibrate/open/close
-            for cam in self.cameras.values():
-                cam.connect()
             self._last_captured_ns = None
             self._last_gripper_revision = 0
             self._last_gripper_goal = int(self.config.initial_gripper_closed)
